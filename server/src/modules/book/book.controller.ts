@@ -3,7 +3,9 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
+  Header,
   Headers,
   HttpCode,
   HttpStatus,
@@ -13,6 +15,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Put,
   Query,
   Res,
 } from '@nestjs/common';
@@ -23,6 +26,7 @@ import type { FastifyReply } from 'fastify';
 import { RouteConfig } from '@nestjs/platform-fastify';
 import { KeyReadSafe } from '../../common/decorators/api-key-policy.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { SaveCawpileDto } from '../../common/dto/save-cawpile.dto';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 import { contentDispositionHeader } from '../../common/utils/content-disposition.utils';
 import { fileValidators, planFileResponse, type FileConditionalHeaders } from '../../common/utils/file-range.utils';
@@ -54,8 +58,9 @@ import { UpdateBookMetadataAndLocksDto } from './dto/update-book-metadata-and-lo
 import { UpdateBookMetadataDto } from './dto/update-book-metadata.dto';
 import { UpdateBookAddedAtDto } from './dto/update-book-added-at.dto';
 import { CoverImageQueryDto, CoverReadQueryDto } from './dto/cover-read-query.dto';
-import { CoverMediumQueryDto } from '../cover/dto/cover-medium-query.dto';
+import { ReExtractCoverQueryDto } from './dto/re-extract-cover-query.dto';
 import { UpdatePersonalNoteDto } from './dto/update-personal-note.dto';
+import { UpdatePersonalRatingDto } from './dto/update-personal-rating.dto';
 import { SearchBooksDto } from './dto/search-books.dto';
 import { UpdateBookFileDto } from './dto/update-book-file.dto';
 import { SetStatusDto } from '../user-book-status/dto/set-status.dto';
@@ -144,7 +149,7 @@ export class BookController {
     },
   })
   async deleteBooks(@Body() dto: DeleteBooksDto, @CurrentUser() user: RequestUser) {
-    const ids = await this.bookService.resolveSelectionToIds(dto, user);
+    const ids = await this.bookService.resolveSelectionToIds(dto, user, 'editor');
     return this.bookService.deleteBooks(ids, user);
   }
 
@@ -214,8 +219,8 @@ export class BookController {
 
   @Post(':id/re-extract-cover')
   @RequirePermission(Permission.LibraryEditMetadata)
-  reExtractCover(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: RequestUser, @Query() query?: CoverMediumQueryDto) {
-    return this.bookService.reExtractCover(id, user, query?.medium);
+  reExtractCover(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: RequestUser, @Query() query?: ReExtractCoverQueryDto) {
+    return this.bookService.reExtractCover(id, user, query?.medium, query?.replaceCustom === 'true');
   }
 
   @Post('export')
@@ -585,9 +590,34 @@ export class BookController {
   }
 
   @ResolvesMergedBook({ params: ['id'] })
+  @Get(':id/personal-note')
+  @Header('Cache-Control', 'private, no-store')
+  getPersonalNote(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: RequestUser) {
+    return this.bookService.getPersonalNote(id, user);
+  }
+
+  @ResolvesMergedBook({ params: ['id'] })
   @Patch(':id/personal-note')
   updatePersonalNote(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdatePersonalNoteDto, @CurrentUser() user: RequestUser) {
     return this.bookService.updatePersonalNote(id, dto, user);
+  }
+
+  @ResolvesMergedBook({ params: ['id'] })
+  @Patch(':id/personal-rating')
+  updatePersonalRating(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdatePersonalRatingDto, @CurrentUser() user: RequestUser) {
+    return this.bookService.updatePersonalRating(id, dto.rating, user);
+  }
+
+  @ResolvesMergedBook({ params: ['id'] })
+  @Put(':id/cawpile')
+  saveCawpile(@Param('id', ParseIntPipe) id: number, @Body() dto: SaveCawpileDto, @CurrentUser() user: RequestUser) {
+    return this.bookService.saveCawpile(id, dto, user);
+  }
+
+  @ResolvesMergedBook({ params: ['id'] })
+  @Delete(':id/cawpile')
+  removeCawpile(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: RequestUser) {
+    return this.bookService.removeCawpile(id, user);
   }
 
   @Patch(':id/metadata')
@@ -721,6 +751,11 @@ export class BookController {
     return this.bookService.getBookProgress(user.id, id, user);
   }
 
+  @Get(':id/read-aloud-sync')
+  getReadAloudSync(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: RequestUser) {
+    return this.bookService.getReadAloudSync(id, user);
+  }
+
   @Patch(':id/read-aloud-sync')
   updateReadAloudSync(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateReadAloudSyncSettingsDto, @CurrentUser() user: RequestUser) {
     return this.bookService.updateReadAloudSyncMode(id, dto.mode, user);
@@ -751,7 +786,6 @@ export class BookController {
 
   @Post('bulk-set-rating')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermission(Permission.LibraryEditMetadata)
   @ForbidPermission(Permission.DemoRestricted, 'Demo-restricted account cannot perform bulk edits')
   @Auditable({
     action: AuditAction.BookBulkSetRating,
@@ -763,8 +797,13 @@ export class BookController {
     },
   })
   async bulkSetRating(@Body() dto: BulkSetRatingDto, @CurrentUser() user: RequestUser) {
-    const ids = await this.bookService.resolveSelectionToIds(dto, user);
-    return this.bookService.bulkSetRating(ids, dto.rating ?? null, user);
+    const ids = dto.bookIds && !dto.query ? dto.bookIds : await this.bookService.resolveSelectionToIds(dto, user);
+    try {
+      await this.bookService.bulkSetRating(ids, dto.rating ?? null, user);
+    } catch (error) {
+      if (error instanceof ForbiddenException) throw new NotFoundException('One or more books were not found');
+      throw error;
+    }
   }
 
   @Post('bulk-set-metadata')
@@ -840,8 +879,8 @@ export class BookController {
   }
 
   @Get(':id')
-  getDetail(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: RequestUser) {
-    return this.bookService.getDetail(id, user);
+  getDetail(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: RequestUser, @Query('deferReadAloudSync') deferReadAloudSync?: string) {
+    return this.bookService.getDetail(id, user, { deferReadAloudSync: deferReadAloudSync === 'true' });
   }
 
   private sendBookFile(

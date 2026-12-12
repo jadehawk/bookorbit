@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mount, RouterLinkStub } from '@vue/test-utils'
 import type { SeriesSummary } from '@bookorbit/types'
+import BookCoverArtwork from '@/features/book/components/BookCoverArtwork.vue'
 import SeriesGridCard from './SeriesGridCard.vue'
 
 const series: SeriesSummary = {
@@ -29,9 +30,9 @@ const series: SeriesSummary = {
   nextTitle: 'Three',
 }
 
-function mountCard() {
+function mountCard(overrides: Partial<SeriesSummary> = {}) {
   return mount(SeriesGridCard, {
-    props: { series },
+    props: { series: { ...series, ...overrides } },
     global: { stubs: { RouterLink: RouterLinkStub, BookCoverArtwork: true } },
   })
 }
@@ -66,5 +67,129 @@ describe('SeriesGridCard', () => {
     await wrapper.get('a').trigger('keydown', { key: ' ' })
 
     expect(wrapper.emitted('open')).toEqual([[4]])
+  })
+
+  describe('cover urls', () => {
+    function coverSrcs(wrapper: ReturnType<typeof mountCard>) {
+      return wrapper
+        .findAllComponents(BookCoverArtwork)
+        .map((cover) => cover.props('src'))
+        .sort()
+    }
+
+    it('requests each cover by the version the server names, so a changed cover is a new url', () => {
+      const wrapper = mountCard({ coverVersionByBookId: { 10: 'ebook:v2:-', 12: 'ebook:v1:-' } })
+
+      expect(coverSrcs(wrapper)).toEqual([
+        `/api/v1/books/10/thumbnail?t=${encodeURIComponent('ebook:v2:-')}`,
+        `/api/v1/books/12/thumbnail?t=${encodeURIComponent('ebook:v1:-')}`,
+      ])
+    })
+
+    it('requests a cover with no named version by its bare path, as a server without versions would leave it', () => {
+      const wrapper = mountCard({ coverVersionByBookId: { 10: 'ebook:v2:-' } })
+
+      expect(coverSrcs(wrapper)).toEqual([`/api/v1/books/10/thumbnail?t=${encodeURIComponent('ebook:v2:-')}`, '/api/v1/books/12/thumbnail'])
+    })
+
+    it('still draws the covers when the server names no versions at all', () => {
+      const wrapper = mountCard({ coverVersionByBookId: undefined })
+
+      expect(coverSrcs(wrapper)).toEqual(['/api/v1/books/10/thumbnail', '/api/v1/books/12/thumbnail'])
+    })
+
+    it('versions the covers named by coverBookIds when the volume ladder could not be drawn', () => {
+      const wrapper = mountCard({ volumes: [], coverBookIds: [31], coverVersionByBookId: { 31: 'ebook:v3:-' } })
+
+      expect(coverSrcs(wrapper)).toEqual([`/api/v1/books/31/thumbnail?t=${encodeURIComponent('ebook:v3:-')}`])
+    })
+  })
+
+  describe('series units', () => {
+    const manga: Partial<SeriesSummary> = {
+      name: 'Harbor of Lanterns',
+      bookCount: 30,
+      ownedVolumeCount: 10,
+      readVolumeCount: 10,
+      unitCounts: { volume: 10, chapter: 20, issue: 0 },
+      chapterReadCount: 12,
+      chapterGaps: [],
+      chapterGapCount: 0,
+    }
+
+    it('keeps the volume count chip and caption for a series without chapters', () => {
+      const wrapper = mountCard({ unitCounts: { volume: 2, chapter: 0, issue: 0 }, chapterReadCount: 0 })
+
+      expect(wrapper.get('[data-testid="series-card-count"]').text()).toBe('2')
+      expect(wrapper.find('[data-testid="series-card-chapters"]').exists()).toBe(false)
+      expect(wrapper.get('a').attributes('aria-label')).toBe('Discworld, 1 of 2 volumes read')
+    })
+
+    it('counts volumes and chapters apart on the chip', () => {
+      const wrapper = mountCard(manga)
+
+      const chip = wrapper.get('[data-testid="series-card-count"]')
+      expect(chip.text()).toBe('10 + 20')
+      expect(chip.attributes('title')).toBe('10 volumes · 20 chapters')
+    })
+
+    it('says how many chapters are read, and counts them in the progress', () => {
+      const wrapper = mountCard(manga)
+
+      const line = wrapper.get('[data-testid="series-card-chapters"]')
+      expect(line.text()).toContain('20 chapters')
+      expect(line.text()).toContain('12 read')
+      expect(wrapper.text()).toContain('22/30')
+      expect(wrapper.get('a').attributes('aria-label')).toBe('Harbor of Lanterns, 22 of 30 read')
+    })
+
+    it('lists missing issues by kind in the destructive colour', () => {
+      const wrapper = mountCard({
+        ...manga,
+        gaps: [3],
+        gapCount: 1,
+        unitCounts: { volume: 2, chapter: 0, issue: 16 },
+        chapterGaps: [13, 14],
+        chapterGapCount: 2,
+      })
+
+      const line = wrapper.get('[data-testid="series-card-chapters"]')
+      expect(line.text()).toContain('16 issues')
+      const missing = line.get('.text-destructive')
+      expect(missing.text()).toBe('missing Vol. 3, #13, #14')
+    })
+
+    it('shows only the chapter count for a series of chapters alone', () => {
+      // With no volumes the server's ladder counts are the chapters, as clients before units expect.
+      const wrapper = mountCard({
+        ...manga,
+        ownedVolumeCount: 20,
+        readVolumeCount: 12,
+        volumes: [],
+        unitCounts: { volume: 0, chapter: 20, issue: 0 },
+      })
+
+      expect(wrapper.get('[data-testid="series-card-count"]').text()).toBe('20')
+      expect(wrapper.text()).toContain('12/20')
+    })
+
+    it('names the gaps of an issue-only series once, by issue number', () => {
+      const wrapper = mountCard({
+        ...manga,
+        ownedVolumeCount: 3,
+        readVolumeCount: 0,
+        chapterReadCount: 0,
+        volumes: [],
+        unitCounts: { volume: 0, chapter: 0, issue: 3 },
+        gaps: [3],
+        gapCount: 1,
+        chapterGaps: [3],
+        chapterGapCount: 1,
+      })
+
+      expect(wrapper.get('[data-testid="series-card-chapters"]').text()).toContain('missing #3')
+      expect(wrapper.get('[data-testid="series-card-chapters"]').text()).not.toContain('Vol.')
+      expect(wrapper.text()).toContain('0/3')
+    })
   })
 })

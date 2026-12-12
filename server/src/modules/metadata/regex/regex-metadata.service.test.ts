@@ -1,11 +1,13 @@
 import { Test } from '@nestjs/testing';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ServiceUnavailableException } from '@nestjs/common';
+import { Worker } from 'node:worker_threads';
+import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RegexMetadataService } from './regex-metadata.service';
 import { prepareRegexMetadataPath } from './regex-metadata-path';
 import { mergeRegexMetadata } from './merge-regex-metadata';
+import { FOLDER_SERIES_REGEX_METADATA } from '@bookorbit/types';
 import type { ParsedBookData } from '../extractors/format-extractor.interface';
 
 describe('RegexMetadataService', () => {
@@ -15,6 +17,58 @@ describe('RegexMetadataService', () => {
     service = module.get(RegexMetadataService);
   });
   afterEach(async () => service.onModuleDestroy());
+
+  describe('readIncomingVolume', () => {
+    const batman = { seriesName: 'Batman', seriesIndex: '17' };
+
+    it.each([
+      ['Batman v02 #017 (2012).cbz', 'issue', '2'],
+      ['Batman v02 017.cbr', 'issue', '2'],
+      ['Batman Vol. 3 Ch. 17.cb7', 'chapter', '3'],
+    ])('reads %s as %s in volume %s', async (fileName, seriesUnit, seriesVolumeIndex) => {
+      await expect(service.readIncomingVolume(FOLDER_SERIES_REGEX_METADATA, { ...batman, fileName })).resolves.toEqual({
+        seriesUnit,
+        seriesVolumeIndex,
+      });
+    });
+
+    it.each([
+      ['a collected volume', { ...batman, fileName: 'Batman v17.cbz' }],
+      ['a name with no volume', { ...batman, fileName: 'Batman #017.cbz' }],
+      ['another number than the one being filed', { ...batman, seriesIndex: '18', fileName: 'Batman v02 017.cbz' }],
+      ['a file that is not a comic', { ...batman, fileName: 'Batman v02 017.epub' }],
+      ['a file with no series', { seriesIndex: '17', fileName: 'Batman v02 017.cbz' }],
+      ['a file with no number', { seriesName: 'Batman', fileName: 'Batman v02 017.cbz' }],
+    ])('reads nothing from %s', async (_case, file) => {
+      await expect(service.readIncomingVolume(FOLDER_SERIES_REGEX_METADATA, file)).resolves.toBeNull();
+    });
+
+    it('reads nothing for a library with no rules', async () => {
+      await expect(service.readIncomingVolume(null, { ...batman, fileName: 'Batman v02 017.cbz' })).resolves.toBeNull();
+    });
+
+    it('keeps a slash or drive colon in the series name out of the path it reads', async () => {
+      const file = { seriesName: 'X:Men / Avengers', seriesIndex: '17', fileName: 'X-Men v02 017.cbz' };
+      await expect(service.readIncomingVolume(FOLDER_SERIES_REGEX_METADATA, file)).resolves.toMatchObject({ seriesVolumeIndex: '2' });
+    });
+
+    it('files without a volume when the rules cannot run', async () => {
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      await expect(
+        service.readIncomingVolume({ rules: [{ pattern: '[', flags: '' }] }, { ...batman, fileName: 'Batman v02 017.cbz' }),
+      ).resolves.toBeNull();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('[regex_metadata.incoming_volume] [fail]'));
+      warn.mockRestore();
+    });
+
+    it('is read back by the scan from the path a volume pattern gives', async () => {
+      const { metadata } = await service.evaluate(
+        FOLDER_SERIES_REGEX_METADATA,
+        'SuperHero/2023 - Volume 01/SuperHero (2023) - Volume 01 - Issue 03.cbr',
+      );
+      expect(metadata).toMatchObject({ seriesName: 'SuperHero', seriesIndex: '3', seriesUnit: 'issue', seriesVolumeIndex: '1' });
+    });
+  });
 
   it('validates rules without a path and returns indexed diagnostics', async () => {
     expect(await service.check({ rules: [{ pattern: '(?<title>.+)', flags: '' }] })).toEqual({ valid: true, diagnostics: [] });
@@ -145,6 +199,37 @@ describe('RegexMetadataService', () => {
     expect(await pending).toMatchObject({ matched: true, metadata: { seriesName: 'Series' }, diagnostics: [] });
   });
 
+  it('validates the built-in preset when the worker waits longer than its CPU budget to run', async () => {
+    const postMessage = Worker.prototype.postMessage;
+    const delayed = vi.spyOn(Worker.prototype, 'postMessage').mockImplementation(function (this: Worker, input: unknown) {
+      setTimeout(() => postMessage.call(this, input), 200);
+    });
+    try {
+      await expect(service.validate(FOLDER_SERIES_REGEX_METADATA)).resolves.toBeUndefined();
+      expect(delayed).toHaveBeenCalledTimes(1);
+    } finally {
+      delayed.mockRestore();
+    }
+  });
+
+  it('times out an unresponsive worker even when CPU usage cannot be sampled', async () => {
+    const config = { rules: [{ pattern: '(?<title>.+)', flags: '' }] };
+    await expect(service.check(config)).resolves.toEqual({ valid: true, diagnostics: [] });
+    const postMessage = vi.spyOn(Worker.prototype, 'postMessage').mockImplementation(() => undefined);
+    const cpuUsage =
+      typeof Worker.prototype.cpuUsage === 'function' ? vi.spyOn(Worker.prototype, 'cpuUsage').mockRejectedValue(new Error()) : undefined;
+    vi.useFakeTimers();
+    try {
+      const pending = service.check(config);
+      await vi.advanceTimersByTimeAsync(2_001);
+      await expect(pending).resolves.toEqual({ valid: false, diagnostics: [{ code: 'timeout' }] });
+    } finally {
+      vi.useRealTimers();
+      cpuUsage?.mockRestore();
+      postMessage.mockRestore();
+    }
+  });
+
   it('bounds queued work and resolves pending requests on shutdown', async () => {
     const config = { rules: [{ pattern: '^(?<title>.+)$', flags: '' }] };
     const tasks = Array.from({ length: 40 }, () => service.preview(config, 'Book.epub'));
@@ -169,8 +254,14 @@ describe('RegexMetadataService', () => {
   });
 
   it('reports a pool failure on save as unavailable rather than invalid rules', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     vi.spyOn(service as any, 'run').mockResolvedValue({ diagnostics: [{ code: 'worker_failed' }] });
-    await expect(service.validate({ rules: [{ pattern: '(?<title>.+)', flags: '' }] })).rejects.toBeInstanceOf(ServiceUnavailableException);
+    try {
+      await expect(service.validate({ rules: [{ pattern: '(?<title>.+)', flags: '' }] })).rejects.toBeInstanceOf(ServiceUnavailableException);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('error="worker_failed"'));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('rejects excessive rules, pattern length, and stateful flags', async () => {

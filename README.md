@@ -10,16 +10,15 @@ A self-hosted library and reading platform for ebooks, PDFs, audiobooks, and com
 [![Latest release](https://img.shields.io/github/v/release/bookorbit/bookorbit?label=latest&style=flat-square)](https://github.com/bookorbit/bookorbit/releases)
 [![Stars](https://img.shields.io/github/stars/bookorbit/bookorbit?style=flat-square&color=FFC72C)](https://github.com/bookorbit/bookorbit/stargazers)
 [![GHCR Pulls](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fghcr-badge.elias.eu.org%2Fapi%2Fbookorbit%2Fbookorbit%2Fbookorbit&query=downloadCount&label=Docker%20Pulls&logo=docker&style=flat-square&color=2496ed)](https://github.com/bookorbit/bookorbit/pkgs/container/bookorbit)
-[![CI](https://img.shields.io/github/actions/workflow/status/bookorbit/bookorbit/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/bookorbit/bookorbit/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/actions/workflow/status/bookorbit/bookorbit/release.yml?style=flat-square&label=release)](https://github.com/bookorbit/bookorbit/actions/workflows/release.yml)
 [![Coverage](https://img.shields.io/codecov/c/github/bookorbit/bookorbit?style=flat-square&flag=server&token=F6TADEFCUV&label=server%20coverage)](https://codecov.io/gh/bookorbit/bookorbit)
+[![Crowdin](https://img.shields.io/badge/Crowdin-translate-2E3340?style=flat-square&logo=crowdin&logoColor=white)](https://crowdin.com/project/bookorbit)
+[![Contributing](https://img.shields.io/badge/Contributing-guide-orange?style=flat-square&logo=handshake&logoColor=white)](https://github.com/bookorbit/bookorbit/blob/main/CONTRIBUTING.md)
 
 [![Website](https://img.shields.io/badge/Website-bookorbit.app-blue?style=flat-square&logo=googlechrome&logoColor=white&color=4169E1)](https://bookorbit.app)
 [![Demo](https://img.shields.io/badge/Demo-live-brightgreen?style=flat-square&logo=rocket&logoColor=white&color=40a829)](https://demo.bookorbit.app/magic?token=2d92cb900e184cf0eb8b11f72cffc6011673d1016e1b300d750eb3d76abc1572)
 [![App Store](https://img.shields.io/badge/App_Store-download-0D96F6?style=flat-square&logo=appstore&logoColor=white)](https://apps.apple.com/us/app/bookorbit-the-official-app/id6811807346)
 ![Android coming soon](https://img.shields.io/badge/Android-coming_soon-3DDC84?style=flat-square&logo=android&logoColor=white)
-[![Crowdin](https://img.shields.io/badge/Crowdin-translate-2E3340?style=flat-square&logo=crowdin&logoColor=white)](https://crowdin.com/project/bookorbit)
-[![Contributing](https://img.shields.io/badge/Contributing-guide-orange?style=flat-square&logo=handshake&logoColor=white)](https://github.com/bookorbit/bookorbit/blob/main/CONTRIBUTING.md)
+[![Reddit](https://img.shields.io/badge/Reddit-r%2FBookOrbit-FF4500?style=flat-square&logo=reddit&logoColor=white)](https://www.reddit.com/r/BookOrbit/)
 
 ![BookOrbit dashboard showing reading stats, widgets, and book shelves](docs/images/dashboard-overview.png)
 
@@ -42,9 +41,9 @@ A self-hosted library and reading platform for ebooks, PDFs, audiobooks, and com
 
 ## 📚 What is BookOrbit?
 
-**[BookOrbit](https://bookorbit.app)** organizes your books and lets you enjoy them anywhere: on iPhone, Apple Watch, the web, Kobo, or KOReader. Your reading progress, highlights, and status stay synchronized, so you can start a chapter in one place and continue in another.
+**[BookOrbit](https://bookorbit.app)** organizes your books and lets you enjoy them anywhere: on iPhone, iPad, Apple Watch, Android, the web, Kobo, or KOReader. Your reading progress, highlights, and status stay synchronized, so you can start a chapter in one place and continue in another.
 
-Around that core sit 14 metadata providers, reading statistics and achievements, OPDS and Send-to-Kindle delivery, multi-user accounts with OIDC/SSO, and automatic sync out to Hardcover, Readwise, and StoryGraph. All of it runs on infrastructure you control.
+Around that core sit read-along books built from an ebook and its audiobook, book requests that download and file new titles for you, a spoiler-free AI reading companion, 12 metadata providers, reading statistics and achievements, OPDS and Send-to-Kindle delivery, multi-user accounts with OIDC/SSO, and automatic sync out to Hardcover, Readwise, and StoryGraph. All of it runs on infrastructure you control.
 
 [![Visit Website](https://img.shields.io/badge/Visit%20Website-bookorbit.app-4169E1?style=for-the-badge&logo=googlechrome&logoColor=white)](https://bookorbit.app)
 
@@ -94,26 +93,64 @@ Take your library anywhere with the official native BookOrbit app. Read ebooks, 
 
 ### Reading Experience & Sync
 
-- **Built-in Web Readers**: Ebooks (EPUB, KEPUB, MOBI, AZW3, AZW, FB2), PDFs, comics (CBZ, CBR, CB7), and audiobooks (M4B, MP3, M4A, OPUS, OGG, FLAC), with no extra plugins required.
-- **Native iPhone & Apple Watch Apps**: Read, listen, download, upload, and synchronize with your BookOrbit server from a native, offline-capable iPhone app. Send audiobooks to Apple Watch for independent offline playback and later progress reconciliation.
-- **Three-Way Sync (Kobo + KOReader + BookOrbit)**: Progress and annotations flow bidirectionally between Kobo devices, KOReader, and the BookOrbit web reader. Pick up on any surface where you left off on another, including highlights and deletions.
+- **Built-in Web Readers**: Ebooks (EPUB, KEPUB, MOBI, AZW3, AZW, FB2), PDFs and DjVu, comics (CBZ, CBR, CB7), and audiobooks (M4B, MP3, M4A, OPUS, OGG, FLAC), with no extra plugins required.
+- **Native iPhone, iPad, Apple Watch & Android Apps**: Read, listen, download, upload, and synchronize with your BookOrbit server from native, offline-capable apps for iPhone, iPad, and Android. Send audiobooks to Apple Watch for independent offline playback and later progress reconciliation.
+- **Four-Way Sync (Kobo + KOReader + Web + Mobile Apps)**: Progress and annotations flow bidirectionally between Kobo devices, KOReader, the BookOrbit web reader, and the mobile apps. Pick up on any surface where you left off on another, including highlights and deletions.
+- **Read-Along Books**: Turn an EPUB and its audiobook into one synchronized read-along, so you can listen on a walk and carry on reading from the same sentence that evening, with each word highlighted as it is spoken. Your place stays in step across the web reader, the apps, Kobo, and KOReader, and books without audio can be read aloud by a text-to-speech voice.
+- **Spoiler-Free Reading Companion**: Back in a long novel after a break? The mobile apps recap the story so far, remind you who a character is, and answer your questions using only the pages you have already read. It runs on the AI provider you choose (OpenAI, Anthropic, Gemini, OpenRouter, or a local Ollama, LM Studio, or vLLM) with a monthly spending cap, and stays off until an admin turns it on.
 - **KOReader Plugin**: An on-device catalog browser with search, download, and status and rating management, alongside full progress and annotation sync.
-- **Annotations & Highlights**: Highlights from the web reader, KOReader, and Kobo merge into one searchable hub. Filter by color, style, and source; export as Markdown, CSV, or JSON.
+- **Annotations & Highlights**: Highlights from the web reader, the mobile apps, KOReader, and Kobo merge into one searchable hub. Filter by color, style, and source; export as Markdown, CSV, or JSON.
 - **Hardcover, Readwise & StoryGraph Sync**: Push status, progress, reading dates, and ratings to Hardcover on configurable triggers; status and progress to The StoryGraph; and new highlights and notes to Readwise as you create them, from both the web reader and synced devices. Hardcover read history can be pulled back to backfill blank BookOrbit entries.
-- **Statistics, Goals & Achievements**: Daily reading time, heatmaps, streaks, and library health, plus yearly goals, monthly challenges, and 50+ achievements across five categories. Reading DNA profiles your reading style from your actual session history.
+- **Statistics, Goals & Achievements**: Daily reading time, heatmaps, streaks, and library health, plus yearly goals, monthly challenges, and 80+ achievements across five categories, plus a history of every finished read and reread. Reading DNA profiles your reading style from your actual session history.
 
 ### Library Management
 
-- **Multiple Libraries**: Isolate content with per-library folders, custom scan rules, and format priorities.
-- **12 Metadata Providers**: Google Books, Open Library, Amazon, Goodreads, Kobo, Hardcover, Audible, Audnexus, Libro.fm, and iTunes, plus ComicVine for comics and RanobeDB for light novels. [External providers](docs/METADATA_PROVIDERS.md) add more, such as Douban, FantLab, J-Novel Club, Libris, LubimyCzytac and MangaBaka. Cover art is sourced separately from iTunes, DuckDuckGo, and AudiobookCovers.
-- **Smart Scopes & Collections**: Organize your collection with curated lists and dynamic, rule-based saved filters.
+- **Multiple Libraries**: Isolate content with per-library folders, custom scan rules, and format priorities, built to stay fast with tens of thousands of books.
+- **12 Metadata Providers**: Google Books, Open Library, Amazon, Goodreads, Kobo, Hardcover, Audible, Audnexus, Libro.fm, and iTunes, plus ComicVine for comics and RanobeDB for light novels. [External providers](docs/METADATA_PROVIDERS.md) add more, such as Douban, FantLab, J-Novel Club, Libris, LubimyCzytac and MangaBaka. Cover art is sourced separately from iTunes, DuckDuckGo, and AudiobookCovers. Edits and covers are written back into the book files (EPUB, PDF, CBZ, MOBI, AZW, FB2, and audiobooks), so they travel with the book to any reader.
+- **Smart Scopes & Collections**: Organize your collection with curated lists and dynamic, rule-based saved filters, such as "unread science fiction over 400 pages", that keep themselves up to date and can sync to Kobo as collections.
+- **Book Requests**: Ask for an ebook, an audiobook, or both, and BookOrbit searches your Torznab and Newznab indexers or Prowlarr, downloads through qBittorrent, Transmission, Deluge, rTorrent, NZBGet, SABnzbd, or TorBox, and files the finished book into the right library. Others on your server can request too, with an approval step you control.
+- **Editions & Duplicate Merging**: The ebook, the audiobook, and a translation of the same book show once in lists, series, and author pages, opened at the edition you read last, while each keeps its own files and progress. Accidental duplicates merge into one record with progress, highlights, and notes carried over.
 
 ### Platform & Delivery
 
 - **Multi-User & SSO**: Granular per-user permissions and isolated reading data, with native support for Authentik, Keycloak, and Authelia via OIDC.
-- **Multilingual Interface**: Community translations are managed on [Crowdin](https://crowdin.com/project/bookorbit). See the [localization guide](docs/LOCALIZATION.md) for current language support and contributor instructions.
+- **Multilingual Interface**: Available in 25 languages. Community translations are managed on [Crowdin](https://crowdin.com/project/bookorbit). See the [localization guide](docs/LOCALIZATION.md) for current language support and contributor instructions.
 - **Content Delivery**: OPDS support for compatible apps, Send-to-Kindle via email, and browser drag-and-drop uploads.
 - **Automated Ingestion**: Drop files into the Library Dock folder to review them before they reach a library. Each library can have its own dock, where incoming files get metadata and, with auto-file on, are named and filed into that library.
+- **Migration from Other Apps**: Coming from Booklore, Grimmory, Audiobookshelf, or Calibre-Web Automated? Bring over book details, reading status, and progress, plus bookmarks, highlights, and collections where the source has them, instead of starting over.
+
+<details>
+<summary><strong>More features</strong></summary>
+
+**Reading**
+
+- **A notebook for every book**: In the mobile apps, highlights, notes, bookmarks, reviews and a reading journal sit together for each book and across the library.
+- **Read in your own fonts**: Upload fonts, including CJK and variable fonts, and tune paragraph spacing and indents while publisher styling stays intact by default.
+- **Comics and manga that read naturally**: Series folders laid out the Kavita or Komga way are recognised on their own, the last page opens the next issue, and the iPhone app can frame each panel in turn.
+- **Audiobooks with the right chapters**: Fix missing or wrong chapters by pulling them from Audible or the ebook, with cuts that snap to the pauses in the audio.
+- **Words worth keeping**: On iPhone, look words up in your own dictionaries, save them to a vocabulary list and review them as flashcards.
+
+**Your library**
+
+- **See which volumes you are missing**: Every series shows what you have read, what you own and the gaps in between.
+- **Find any book in seconds**: Sort on any field with a second level, filter on anything, open a page for every genre and tag, switch to a sortable table, or press Command-K to search from anywhere.
+- **Track what matters to you**: Add your own fields, such as a date, a number, a link or a yes/no, then sort and filter by them; their values are saved into EPUB, PDF and CBZ files.
+
+**On your devices**
+
+- **Point your camera at a bookshelf**: On iPhone, photograph a shelf to see which books you already own and request the rest, or photograph a printed page to open the ebook at the same passage.
+- **Request from the bookshop**: On iPhone, scan a book's barcode to request it, and approvers can approve and pick the download from their phone.
+- **An audiobook player built for long listens**: On iPhone, an Up Next queue, a sleep timer that stops at the end of a chapter, speeds up to 4x, CarPlay, and offline listening on Apple Watch.
+- **Your Kobo store books too**: Books bought from the Kobo store and Kobo Plus titles arrive on the device alongside your BookOrbit library.
+- **Your year, as a story**: Year in Review turns the year's reading into a story to share, in the mobile apps.
+
+**Running the server**
+
+- **Works behind your login proxy**: Kobo, KOReader and OPDS keep syncing when Cloudflare Access, Authelia or another login proxy sits in front of BookOrbit.
+- **Automate with API keys**: Give scripts and automations their own keys, limited to read-only access, chosen permissions or chosen libraries.
+- **Every long task in view**: The Jobs page shows what is running, waiting or failed, with pause, resume, reorder and cancel, and bulk actions keep going after you close the tab.
+
+</details>
 
 <a id="quick-start-docker"></a>
 
@@ -148,6 +185,12 @@ docker compose up -d
 Open `http://your-server-ip:3000` and complete setup using your `SETUP_BOOTSTRAP_TOKEN`.
 
 For the full installation guide including reverse proxy setup, host file permissions, secrets from mounted files, external databases, OIDC hardening, and environment variable reference, see **[bookorbit.app/installation](https://bookorbit.app/installation)**.
+
+<a id="unsupported-storage-configurations"></a>
+
+### Storage requirements
+
+Keep application data, PostgreSQL, and writable paths on local storage. SMB/CIFS and NFS book libraries are supported when the share is mounted read-only and **Read-only library** is enabled in BookOrbit. Use a read-only bind mount in Docker as well. See the [storage guide](docs/STORAGE.md) for setup and scanning.
 
 <a id="managed-hosting"></a>
 
@@ -185,21 +228,9 @@ The download is pre-configured with your server URL and credentials, so there is
 
 ## 🛠️ Documentation and Contributing
 
-Full documentation lives at **[bookorbit.app](https://bookorbit.app/what-is-bookorbit)**: libraries, metadata, readers, Kobo sync, OPDS, users and permissions, OIDC and more.
-
-**Guides**
-
-- **Book requests**: indexers, download clients, path mappings, automation and the encryption key they need. See the [book requests guide](https://bookorbit.app/book-requests/).
-- **AI providers**: connect OpenAI, Anthropic, Gemini, OpenRouter, a proxy or a local runner for AI features such as story guides, and the `AI_ENCRYPTION_KEY` that keeps provider keys encrypted. See [docs/AI_PROVIDERS.md](docs/AI_PROVIDERS.md).
-- **Read-aloud**: optional STAlign generation and QuartzNet hardware acceleration. See [docs/READ_ALOUD.md](docs/READ_ALOUD.md).
-- **API keys**: script and automation access with read-only, permission and library limits. See [docs/API_KEYS.md](docs/API_KEYS.md).
-- **Jobs and bulk actions**: the Jobs page for long-running work, and bulk actions that keep running after the tab closes. See [docs/JOBS.md](docs/JOBS.md).
-- **External metadata providers**: add a source that runs beside BookOrbit, such as FantLab or MangaBaka, with [docs/METADATA_PROVIDERS.md](docs/METADATA_PROVIDERS.md), or build your own with [docs/BUILDING_METADATA_PROVIDERS.md](docs/BUILDING_METADATA_PROVIDERS.md).
-
-**Contributing**
-
-- **Local development**: architecture, first-time setup, running, testing and conventions in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
-- **Contributing**: branch naming, test expectations, the PR checklist and commit format in [CONTRIBUTING.md](CONTRIBUTING.md).
+- [User documentation](https://bookorbit.app/what-is-bookorbit) and [feature guides](docs/README.md)
+- [Contributing guide](CONTRIBUTING.md)
+- [Local development](docs/DEVELOPMENT.md)
 
 <a id="support-bookorbit"></a>
 
@@ -218,22 +249,11 @@ If BookOrbit is valuable to you and you would like to support its continued deve
 
 Financial support is entirely optional. Using BookOrbit, recommending it to others, or starring the repository also makes a meaningful difference.
 
-<a id="unsupported-storage-configurations"></a>
-
-## ⚠️ Unsupported Storage Configurations
-
-> [!WARNING]
-> **NAS and network storage configurations are not supported.** BookOrbit requires a local filesystem with dependable semantics for every writable path, including book libraries, import folders, application data, and PostgreSQL data. Do not place these paths on SMB/CIFS, NFS, FUSE or cloud mounts, distributed filesystems, or similar storage, even when the storage is mounted as an ordinary directory.
->
-> BookOrbit scans, moves, renames, and writes files while coordinating with its database and background jobs. Network and nonstandard filesystems can behave differently around atomic renames, locking, file notifications, permissions, caching, consistency, and durability. A configuration may appear to work and later cause intermittent failures, incomplete moves, stale library state, data loss, or corruption.
->
-> Such configurations may work in a particular environment, but using them is entirely at your own risk. No support is provided for them. Please do not open GitHub issues for problems encountered with these configurations unless the problem can be reproduced using supported local storage.
-
 <a id="repository-activity"></a>
 
 ## 📈 Repository Activity
 
-![BookOrbit repository activity: commits, issues, and pull requests over the last 30 days](https://repobeats.axiom.co/api/embed/f572f532340ae02697af0a164e3839818071be2c.svg)
+[![BookOrbit commit activity over the last 12 months](https://raw.githubusercontent.com/bookorbit/bookorbit/generated-charts/commit-activity.svg)](https://github.com/bookorbit/bookorbit/graphs/commit-activity)
 
 <a id="translations"></a>
 
@@ -245,11 +265,12 @@ When adding user-facing text in code, add the Vue I18n key only to `client/src/l
 
 [![Translation progress](https://raw.githubusercontent.com/bookorbit/bookorbit/generated-charts/translation-progress.svg)](https://crowdin.com/project/bookorbit)
 
+<a id="growth"></a>
 <a id="star-history"></a>
 
-## ⭐ Star History
+## 🚀 Growth
 
-[![BookOrbit GitHub star history](https://raw.githubusercontent.com/bookorbit/bookorbit/generated-charts/star-history.svg)](https://github.com/bookorbit/bookorbit/stargazers)
+[![BookOrbit GitHub stars over time and container image pulls](https://raw.githubusercontent.com/bookorbit/bookorbit/generated-charts/growth.svg)](https://github.com/bookorbit/bookorbit/stargazers)
 
 <a id="help-and-community"></a>
 
@@ -275,7 +296,7 @@ Questions are welcome, even if you are unsure whether something is a bug. Share 
 
 ## 🙏 Credits
 
-BookOrbit's read-aloud generation is built on the work of the [Storyteller](https://gitlab.com/storyteller-platform/storyteller) project. Its open-source libraries, `@storyteller-platform/align` and `@storyteller-platform/ghost-story`, align an ebook with its audiobook to produce the EPUB 3 read-along, and the QuartzNet alignment models come from Storyteller's model registry. Many thanks to the Storyteller team for their incredible work.
+Thanks to the Storyteller team for the libraries and models behind BookOrbit's read-aloud generation. [Storyteller credits](docs/READ_ALOUD.md#credits)
 
 <a id="license-and-attribution"></a>
 

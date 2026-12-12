@@ -23,6 +23,16 @@ const term = (overrides: Partial<ReadingHelpRequest> = {}): ReadingHelpRequest =
   ...overrides,
 });
 
+const question = (overrides: Partial<ReadingHelpRequest> = {}): ReadingHelpRequest => ({
+  kind: 'question',
+  fileId: 41,
+  language: 'en',
+  question: 'Why does Darcy refuse to dance?',
+  notes: ['Darcy arrives at the assembly.'],
+  passages: ['Mr Darcy walked in.', 'He refused to dance.'],
+  ...overrides,
+});
+
 const choiceFor = (slot: 'fast' | 'careful', prices = true): AiSlotChoice => ({
   slot,
   connectionId: 3,
@@ -64,8 +74,6 @@ function setup(options: { enabled?: boolean; fast?: boolean; careful?: boolean; 
   const ai = { stream, resolveSlot: vi.fn((slot: 'fast' | 'careful') => Promise.resolve(choiceFor(slot, options.prices ?? true))) };
   const settings = {
     snapshot: vi.fn(() => Promise.resolve(structuredClone(snapshot))),
-    features: vi.fn(() => Promise.resolve(structuredClone(snapshot.features))),
-    slots: vi.fn(() => Promise.resolve(structuredClone(snapshot.slots))),
   };
   const budget = { checkRequest: vi.fn(() => Promise.resolve()) };
   const ledger = { readerSpend: vi.fn(() => Promise.resolve({ requests: 0, costMicros: 0 })) };
@@ -122,11 +130,12 @@ describe('ReadingHelpService', () => {
   afterEach(() => vi.restoreAllMocks());
 
   describe('appInfo', () => {
-    it('is on when the feature is on and Fast has a model, and says whether Careful does', async () => {
-      await expect(setup().service.appInfo()).resolves.toEqual({ enabled: true, careful: true, passageTokens: 8_000 });
-      await expect(setup({ careful: false }).service.appInfo()).resolves.toMatchObject({ enabled: true, careful: false });
-      await expect(setup({ enabled: false }).service.appInfo()).resolves.toMatchObject({ enabled: false });
-      await expect(setup({ fast: false }).service.appInfo()).resolves.toMatchObject({ enabled: false });
+    it('is on when the feature is on and Fast has a model, and says whether Careful does', () => {
+      const { service, snapshot } = setup();
+      expect(service.appInfo(snapshot)).toEqual({ enabled: true, careful: true, passageTokens: 8_000 });
+      expect(service.appInfo(setup({ careful: false }).snapshot)).toMatchObject({ enabled: true, careful: false });
+      expect(service.appInfo(setup({ enabled: false }).snapshot)).toMatchObject({ enabled: false });
+      expect(service.appInfo(setup({ fast: false }).snapshot)).toMatchObject({ enabled: false });
     });
   });
 
@@ -156,6 +165,11 @@ describe('ReadingHelpService', () => {
       ['a description with no term', term({ kind: 'description', term: undefined })],
       ['a recap note with two passages', term({ kind: 'recap-note', term: undefined })],
       ['passages longer than one answer reads', term({ passages: Array.from({ length: 6 }, () => 'x'.repeat(11_000)) })],
+      ['a question with no question', question({ question: '   ' })],
+      ['a question with a term', question({ term: 'Darcy' })],
+      ['a question with a scope', question({ scope: 'chapter' })],
+      ['a term with a question', term({ question: 'Who?' })],
+      ['a recap stop with notes', term({ kind: 'recap-stop', term: undefined, passages: ['P'], notes: ['N'] })],
     ])('refuses %s', async (_label, request) => {
       const { service, stream } = setup();
       await expect(refusal(service.answer(user, request, signal()))).resolves.toMatchObject({ status: 400 });
@@ -243,6 +257,26 @@ describe('ReadingHelpService', () => {
       expect(t.stream.mock.calls[0][0]).toMatchObject({ slot: 'careful', effort: 'medium', maxOutputTokens: 6_000 });
     });
 
+    it('answers a question from its passages and notes, in up to four sentences', async () => {
+      const t = setup();
+      t.script(async function* () {
+        await Promise.resolve();
+        yield { delta: 'He is proud. He thinks the room beneath him. Bingley urges him. He refuses. More' };
+        yield { done: result('He is proud. He thinks the room beneath him. Bingley urges him. He refuses. More') };
+      });
+      const out = await events(t.service.answer(user, question(), signal()));
+      expect(out.at(-1)).toEqual({
+        type: 'done',
+        text: 'He is proud. He thinks the room beneath him. Bingley urges him. He refuses.',
+        cached: false,
+        careful: false,
+      });
+      const [request] = t.stream.mock.calls[0];
+      expect(request.user).toContain('Notes on the pages read:\n- Darcy arrives at the assembly.');
+      expect(request.user).toContain('Question: Why does Darcy refuse to dance?');
+      expect(t.cache.put).toHaveBeenCalledWith(expect.objectContaining({ kind: 'question' }));
+    });
+
     it('does not cache an answer cut short', async () => {
       const t = setup();
       t.script(async function* () {
@@ -325,6 +359,24 @@ describe('ReadingHelpService', () => {
         readingHelpCacheKey(term(), { ...fast, connectionId: 4 }),
       ];
       expect(new Set([base, ...variants]).size).toBe(variants.length + 1);
+    });
+
+    it('keeps the keys answers were cached under before questions existed', () => {
+      expect(readingHelpCacheKey(term(), fast)).toBe('a2e145e1ba022394cb4dab7aa054fda9f467ab9f7e18ba16410281167ccf50a6');
+      expect(readingHelpCacheKey({ kind: 'recap-stop', fileId: 41, language: 'en', passages: ['Elizabeth reads the letter.'] }, fast)).toBe(
+        '7ef0817081961f19c09e4e13136955e2fd936698634785bd96da2760ba46ebf6',
+      );
+    });
+
+    it('changes with a question and with its notes', () => {
+      const base = readingHelpCacheKey(question(), fast);
+      const variants = [
+        readingHelpCacheKey(question({ question: 'Who is Bingley?' }), fast),
+        readingHelpCacheKey(question({ notes: ['Bingley dances with Jane.'] }), fast),
+        readingHelpCacheKey(question({ notes: undefined }), fast),
+      ];
+      expect(new Set([base, ...variants]).size).toBe(variants.length + 1);
+      expect(readingHelpCacheKey(question({ notes: [] }), fast)).toBe(readingHelpCacheKey(question({ notes: undefined }), fast));
     });
   });
 

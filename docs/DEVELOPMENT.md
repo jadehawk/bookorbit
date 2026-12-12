@@ -17,7 +17,7 @@ graph LR
     DB["PostgreSQL<br/><small>Drizzle ORM</small>"]
     WS["WebSocket<br/><small>Socket.IO</small>"]
     Types["Shared Types<br/><small>@bookorbit/types</small>"]
-    Worker["Read-aloud worker<br/><small>STAlign + QuartzNet</small>"]
+    Worker["Read-aloud worker<br/><small>STAlign + QuartzNet/MMS</small>"]
 
     Client -- "HTTP (fetch)" --> Server
     Client <-. "real-time events" .-> WS
@@ -65,7 +65,7 @@ bookorbit/
 │   └── types/               # Shared TypeScript types
 │       └── src/             # Exported via @bookorbit/types
 ├── workers/
-│   └── read-aloud/          # Optional STAlign and QuartzNet worker
+│   └── read-aloud/          # Optional STAlign worker (QuartzNet and MMS)
 ├── scripts/                 # Bootstrap, DB reset, E2E orchestration
 ├── docker/                  # Postgres init scripts (extensions)
 ├── .github/                 # CI workflows, PR/issue templates
@@ -79,7 +79,7 @@ bookorbit/
 ## Prerequisites
 
 - **Node.js** >= 24 - [nodejs.org](https://nodejs.org)
-- **pnpm** >= 9 - `npm install -g pnpm` (or see [pnpm.io](https://pnpm.io/installation))
+- **pnpm** >= 12 - `npm install -g pnpm` (or see [pnpm.io](https://pnpm.io/installation))
 - **Docker** - [docs.docker.com/get-started/get-docker](https://docs.docker.com/get-started/get-docker/)
 
 ---

@@ -35,7 +35,7 @@ local VerticalSpan = require("ui/widget/verticalspan")
 local lfs = require("libs/libkoreader-lfs")
 local util = require("util")
 local T = require("ffi/util").template
-local _ = require("gettext")
+local _ = require("bookorbit_gettext")
 
 local BookOrbitApi = require("bookorbit_api")
 local BoardMetrics = require("bookorbit_board_metrics")
@@ -315,7 +315,6 @@ function BookOrbitCatalog:init()
     self.grid_cols = self:sanitizeGridValue(self.settings.catalog_grid_cols, DEFAULT_GRID_COLUMNS)
     self.grid_rows = self:sanitizeGridValue(self.settings.catalog_grid_rows, DEFAULT_GRID_ROWS)
     self.mosaic_show_titles = self.settings.catalog_mosaic_show_titles == true
-    self.default_sort = self.settings.catalog_sort or "recently_added"
     self.list_rows = self:computeListRows()
     self.on_device = {}
     self.on_device_files = {}
@@ -816,7 +815,7 @@ function BookOrbitCatalog:rootItems()
             table.insert(items, {
                 text = section.title,
                 kind = "books",
-                params = { sort = "title" },
+                params = {},
             })
         else
             table.insert(items, {
@@ -1108,8 +1107,10 @@ function BookOrbitCatalog:titleForSection(section)
     return _("BookOrbit")
 end
 
+-- A library, collection or SmartScope carries no sort, so it opens in the one
+-- the user last picked; an author's books and a series keep their own.
 function BookOrbitCatalog:paramsForEntry(section, entry)
-    local params = { sort = section == "series" and "series" or "title" }
+    local params = {}
     if section == "libraries" then
         params.libraryId = tonumber(entry.id)
     elseif section == "collections" then
@@ -1117,8 +1118,10 @@ function BookOrbitCatalog:paramsForEntry(section, entry)
     elseif section == "smart-scopes" then
         params.smartScopeId = tonumber(entry.id)
     elseif section == "authors" then
+        params.sort = "title"
         params.author = entry.id
     elseif section == "series" then
+        params.sort = "series"
         if entry.seriesId then
             params.seriesId = tonumber(entry.seriesId)
         else
@@ -1133,7 +1136,10 @@ end
 function BookOrbitCatalog:fetchBookPage(params, title, push)
     local query = cloneParams(params)
     query.page = query.page or 1
-    query.sort = query.sort or self.default_sort or "recently_added"
+    if not query.sort then
+        local sort, order = self:listDefaultSort()
+        query.sort, query.order = sort, query.order or order
+    end
     query.order = self:effectiveOrder(query)
     self:listEnsureCapabilities()
     query.size = query.size or self:listBookPageSize(query)
@@ -1150,6 +1156,8 @@ function BookOrbitCatalog:fetchBookPage(params, title, push)
             if saved then
                 body = saved.body
                 offline_saved_at = saved.saved_at or 0
+            elseif query.on_device_filter and type(err) ~= "number" then
+                return self:showOnDeviceOffline(params, title, push)
             else
                 self:showRetry(err, function()
                     self:loadBooks(params, title, push)
@@ -1178,10 +1186,31 @@ function BookOrbitCatalog:fetchBookPage(params, title, push)
         offline_saved_at and { offline_saved_at = offline_saved_at } or { complete = complete_series })
 end
 
-function BookOrbitCatalog:loadBooks(params, title, push)
+-- opts.connect: the reader asked to reach the server, so even On device waits
+-- for a connection.
+function BookOrbitCatalog:loadBooks(params, title, push, opts)
+    if params and params.on_device_filter and not (opts and opts.connect) and not NetworkMgr:isConnected() then
+        return self:showOnDeviceOffline(params, title, push)
+    end
     self:runConnected(function()
         self:fetchBookPage(params, title, push)
     end)
+end
+
+-- On device built from this device alone, with the offline band in place of
+-- the toolbar; the band's tap is what reaches the server. The device cannot
+-- apply the server's filters (library, status, format), so offline the list
+-- is every book here, by title, and says so.
+function BookOrbitCatalog:showOnDeviceOffline(params, title, push)
+    local query = {
+        ids = params.ids,
+        on_device_filter = true,
+        sort = "title",
+        order = "asc",
+        page = params.page or 1,
+        offset = params.offset,
+    }
+    self:showBookPage(self:listOnDeviceOfflineBody(query), query, title or _("On device"), push ~= false, { offline_saved_at = 0 })
 end
 
 function BookOrbitCatalog:loadOnDevice()
@@ -1320,7 +1349,8 @@ function BookOrbitCatalog:showBookPage(body, query, title, push, opts)
         subtitle = T(_("Sort: %1"), sort_label)
     end
     if filters then
-        subtitle = subtitle .. T(_(" - Filter: %1"), filters)
+        -- TRANSLATORS: %1 is the line so far (count and sort), %2 the active filters.
+        subtitle = T(_("%1 - Filter: %2"), subtitle, filters)
     end
     if body.seriesSummary then
         subtitle = T(_("Read %1/%2 - %3"), body.seriesSummary.finished or 0, body.seriesSummary.total or total, subtitle)
@@ -1383,8 +1413,7 @@ function BookOrbitCatalog:showSortDialog(item)
                     params.sort = sort.id
                     params.order = nil
                     params.page = 1
-                    self.default_sort = sort.id
-                    self:persistSetting("catalog_sort", sort.id)
+                    self:listRememberSort(sort.id, NATURAL_ORDER[sort.id] or "asc")
                     self:loadBooks(params, item.title or _("Books"), false)
                 end,
             },
@@ -1401,6 +1430,7 @@ function BookOrbitCatalog:reverseOrder()
     self:applyToCurrentBooks(function(params)
         local current = self:effectiveOrder(params)
         params.order = current == "asc" and "desc" or "asc"
+        self:listRememberSort(params.sort, params.order)
     end)
 end
 

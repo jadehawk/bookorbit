@@ -1,7 +1,8 @@
 import { BookRepository } from './book.repository';
 import { sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { audiobookProgress, bookMetadata, books, koreaderDeviceProgress, koreaderProgressResets, readingProgress } from '../../db/schema';
+import { workCountSql } from '../../db/book-work-key';
+import { audiobookProgress, bookLinks, bookMetadata, books, koreaderDeviceProgress, koreaderProgressResets, readingProgress } from '../../db/schema';
 
 function makeSelectChain<T>(terminalMethod: string, terminalResult: T) {
   const chain: Record<string, vi.Mock> = {
@@ -45,6 +46,8 @@ function makeSelectChain<T>(terminalMethod: string, terminalResult: T) {
 
   return chain;
 }
+
+const CAWPILE = { variant: 'fiction' as const, scores: { c: 9, a: 8, w: 9, p: 7, i: 8, l: 8, e: 10 } };
 
 function makeInsertChain() {
   const onConflictDoUpdate = vi.fn().mockResolvedValue(undefined);
@@ -185,6 +188,37 @@ describe('BookRepository', () => {
     expect(invalidationQuery.sql).toContain('"library_dir_scan_state"."dir_path" in');
     expect(invalidationQuery.params).toEqual([7, '/books/Series/Book', '/books/Series', '/books', '/']);
     expect(invalidationQuery.params).not.toContain('/books/Sibling');
+  });
+
+  it('deletes only books still missing under the row lock and returns their ids', async () => {
+    const bookSelect = makeSelectChain('for', [{ id: 11, libraryFolderId: 7, folderPath: '/books/Salt Road' }]);
+    const folderSelect = makeSelectChain('for', [{ id: 7 }]);
+    const tx = {
+      execute: vi.fn().mockResolvedValue(undefined),
+      select: vi.fn().mockReturnValueOnce(bookSelect).mockReturnValueOnce(folderSelect),
+      update: vi.fn().mockReturnValue({ set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }) }),
+      delete: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
+    };
+    const db = { transaction: vi.fn((callback: (executor: typeof tx) => Promise<number[]>) => callback(tx)) };
+    const repo = new BookRepository(db as never);
+
+    await expect(repo.deleteByIdsAndInvalidateScanState([12, 11], { onlyMissing: true })).resolves.toEqual([11]);
+
+    const lockQuery = new PgDialect().sqlToQuery(bookSelect.where.mock.calls[0]![0]);
+    expect(lockQuery.sql).toContain('"books"."status" = $');
+    expect(lockQuery.params).toEqual([11, 12, 'missing']);
+    expect(new PgDialect().sqlToQuery(tx.execute.mock.calls[2]![0]).params).toContain(11);
+  });
+
+  it('returns no ids and writes nothing when no book is still missing', async () => {
+    const bookSelect = makeSelectChain('for', []);
+    const tx = { execute: vi.fn(), select: vi.fn().mockReturnValueOnce(bookSelect), update: vi.fn(), delete: vi.fn() };
+    const db = { transaction: vi.fn((callback: (executor: typeof tx) => Promise<number[]>) => callback(tx)) };
+    const repo = new BookRepository(db as never);
+
+    await expect(repo.deleteByIdsAndInvalidateScanState([11], { onlyMissing: true })).resolves.toEqual([]);
+    expect(tx.update).not.toHaveBeenCalled();
+    expect(tx.execute).not.toHaveBeenCalled();
   });
 
   it('does not reach the book delete when scan-state invalidation fails', async () => {
@@ -432,7 +466,7 @@ describe('BookRepository', () => {
 
   it('returns totals from the sentinel row when a collapsed page is empty', async () => {
     const execute = vi.fn().mockResolvedValue({
-      rows: [{ id: null, total_count: '30', book_total: '200' }],
+      rows: [{ id: null, total_count: '30', work_total: '180', book_total: '200' }],
     });
     const repo = new BookRepository({ execute } as never);
 
@@ -446,12 +480,13 @@ describe('BookRepository', () => {
 
     expect(result.rows).toEqual([]);
     expect(result.total).toBe(30);
+    expect(result.workTotal).toBe(180);
     expect(result.bookTotal).toBe(200);
   });
 
   it('returns zero totals when the collapsed scope has no books', async () => {
     const execute = vi.fn().mockResolvedValue({
-      rows: [{ id: null, total_count: '0', book_total: '0' }],
+      rows: [{ id: null, total_count: '0', work_total: '0', book_total: '0' }],
     });
     const repo = new BookRepository({ execute } as never);
 
@@ -465,6 +500,7 @@ describe('BookRepository', () => {
 
     expect(result.rows).toEqual([]);
     expect(result.total).toBe(0);
+    expect(result.workTotal).toBe(0);
     expect(result.bookTotal).toBe(0);
   });
 
@@ -1019,6 +1055,50 @@ describe('BookRepository', () => {
     expect(updateWhere).toHaveBeenCalledTimes(2);
   });
 
+  describe('touchUpdatedAt', () => {
+    function makeUpdateDb() {
+      const where = vi.fn().mockResolvedValue(undefined);
+      const set = vi.fn().mockReturnValue({ where });
+      return { db: { update: vi.fn().mockReturnValue({ set }) }, set, where };
+    }
+
+    it('stamps the books row once per distinct id, in batches that keep the parameter count bounded', async () => {
+      const { db, set, where } = makeUpdateDb();
+      const repo = new BookRepository({} as never);
+      const ids = Array.from({ length: 2500 }, (_, index) => index + 1);
+
+      await repo.touchUpdatedAt([...ids, ...ids.slice(0, 10)], db as never);
+
+      expect(db.update).toHaveBeenCalledTimes(3);
+      expect(db.update).toHaveBeenCalledWith(books);
+      expect(where).toHaveBeenCalledTimes(3);
+      expect(set).toHaveBeenCalledTimes(3);
+      const stamps = set.mock.calls.map(([patch]) => (patch as { updatedAt: Date }).updatedAt);
+      expect(stamps[0]).toBeInstanceOf(Date);
+      expect(new Set(stamps.map((stamp) => stamp.getTime())).size).toBe(1);
+      for (const [patch] of set.mock.calls) expect(Object.keys(patch as object)).toEqual(['updatedAt']);
+    });
+
+    it('writes through its own connection when no transaction is given', async () => {
+      const { db, where } = makeUpdateDb();
+      const repo = new BookRepository(db as never);
+
+      await repo.touchUpdatedAt([4]);
+
+      expect(db.update).toHaveBeenCalledWith(books);
+      expect(where).toHaveBeenCalledTimes(1);
+    });
+
+    it('does nothing for an empty selection', async () => {
+      const { db } = makeUpdateDb();
+      const repo = new BookRepository(db as never);
+
+      await repo.touchUpdatedAt([], db as never);
+
+      expect(db.update).not.toHaveBeenCalled();
+    });
+  });
+
   it('replaces all community rating rows: deletes old then inserts new', async () => {
     const deleteWhere = vi.fn().mockResolvedValue(undefined);
     const deleteBuilder = { where: vi.fn().mockReturnValue(deleteWhere) };
@@ -1253,12 +1333,22 @@ describe('BookRepository', () => {
     expect(total).toBe(42);
   });
 
+  it('counts books and works over the same visible rows', async () => {
+    const countsChain = makeSelectChain('where', [{ bookCount: 42, workCount: 37 }]);
+    const db = { select: vi.fn().mockReturnValue(countsChain) };
+    const repo = new BookRepository(db as never);
+
+    await expect(repo.countBooksAndWorks(undefined)).resolves.toEqual({ bookCount: 42, workCount: 37 });
+    expect(db.select).toHaveBeenCalledWith(expect.objectContaining({ workCount: workCountSql }));
+    expect(countsChain.leftJoin).toHaveBeenCalledWith(bookLinks, expect.anything());
+  });
+
   it('countFormatFacets counts distinct visible books per requested format through an aliased file join', async () => {
     const db = {
       execute: vi.fn().mockResolvedValue({
         rows: [
-          { format: 'epub', count: '7' },
-          { format: 'pdf', count: 3 },
+          { format: 'epub', count: '7', work_count: 6 },
+          { format: 'pdf', count: 3, work_count: 3 },
         ],
       }),
     };
@@ -1270,6 +1360,7 @@ describe('BookRepository', () => {
     const normalized = query.sql.replace(/\s+/g, ' ');
     expect(normalized).toContain('count(DISTINCT "books"."id")');
     expect(normalized).toContain('LEFT JOIN "book_metadata" ON "book_metadata"."book_id" = "books"."id"');
+    expect(normalized).toContain('LEFT JOIN "book_links" ON "book_links"."book_id" = "books"."id"');
     expect(normalized).toContain('INNER JOIN "book_files" AS facet_file ON facet_file.book_id = "books"."id"');
     expect(normalized).toContain('CROSS JOIN LATERAL');
     expect(normalized).toContain("facet_file.format = 'epub' AND facet_file.media_overlay_available = true");
@@ -1280,8 +1371,8 @@ describe('BookRepository', () => {
     expect(normalized).toContain('GROUP BY facet_key.format');
     expect(query.params).toEqual(['epub:readalong', 'epub:plain', 'processing', 'epub', 'pdf']);
     expect(result).toEqual([
-      { format: 'epub', count: 7 },
-      { format: 'pdf', count: 3 },
+      { format: 'epub', count: 7, workCount: 6 },
+      { format: 'pdf', count: 3, workCount: 3 },
     ]);
   });
 
@@ -1853,7 +1944,7 @@ describe('BookRepository', () => {
       expect(query).not.toContain('ROW_NUMBER()');
     });
 
-    it('pre-aggregates per-user last-read values before collapsing series', async () => {
+    it('reads each book last read from one grouped row set before collapsing series', async () => {
       const execute = vi.fn().mockResolvedValue({ rows: [] });
       const repo = new BookRepository({ execute } as never);
 
@@ -1868,12 +1959,14 @@ describe('BookRepository', () => {
       });
 
       const query = dialect.sqlToQuery(execute.mock.calls[0]![0]).sql;
-      expect(query).toContain('rail_last_read AS MATERIALIZED');
-      expect(query).toContain('max(rail_rp.last_read_at)');
-      expect(query).not.toContain('rail_rp.updated_at');
-      expect(query).toContain('GROUP BY rail_bf.book_id');
-      expect(query).toContain('rs.book_id = r.id');
-      expect(query).toContain('ORDER BY rs.started_at DESC LIMIT 1');
+      expect(query).toContain('max(rs.started_at)');
+      expect(query).toContain('max(rp.last_read_at)');
+      expect(query).not.toContain('rp.updated_at');
+      expect(query).toContain('SELECT ap.book_id, least(ap.captured_at, ap.updated_at) FROM audiobook_progress ap');
+      expect(query).toContain('GROUP BY reads.book_id');
+      expect(query).toContain('book_last_read.last_read_at AS rail_temporal_value');
+      expect(query).toContain('timezone($');
+      expect(query).not.toContain('ORDER BY rs.started_at DESC LIMIT 1');
       expect(query).toContain('base_rows AS MATERIALIZED');
       expect(query).toContain('representatives AS');
       expect(query).not.toContain('SELECT max(rp.updated_at)');
@@ -1983,25 +2076,28 @@ describe('BookRepository', () => {
       return { tx, db: { transaction: vi.fn((callback: (executor: typeof tx) => Promise<void>) => callback(tx)) } };
     }
 
-    it('upserts a rating row per book id and gives each book the same stars on its latest finished read', async () => {
+    it.each([
+      { rating: 4, ratingExact: null, selectedRating: 4 },
+      { rating: 4, ratingExact: 3.5, selectedRating: 3.5 },
+    ])('stores $selectedRating on each book and its latest finished read', async ({ rating, ratingExact, selectedRating }) => {
       const insertChain = makeInsertChain();
       const { tx, db } = ratingDb(insertChain);
       const repo = new BookRepository(db as never);
 
-      await repo.bulkSetRating([10, 20], 4, 7);
+      await repo.bulkSetRating([10, 20], selectedRating, 7);
 
       const readUpdate = new PgDialect().sqlToQuery(tx.execute.mock.calls[0]![0]);
-      expect(readUpdate.sql).toContain('update "reading_attempts" set rating =');
+      expect(readUpdate.sql).toContain('update "reading_attempts" set rating = $1, rating_exact = $2');
       expect(readUpdate.sql).toContain('order by ra.book_id, ra.ended_on desc nulls last, ra.id desc');
-      expect(readUpdate.params).toEqual([4, 7, 10, 20]);
+      expect(readUpdate.params).toEqual([rating, ratingExact, 7, 10, 20]);
 
       expect(insertChain.values).toHaveBeenCalledWith([
-        { userId: 7, bookId: 10, rating: 4 },
-        { userId: 7, bookId: 20, rating: 4 },
+        { userId: 7, bookId: 10, rating, ratingExact, updatedAt: expect.any(Date) },
+        { userId: 7, bookId: 20, rating, ratingExact, updatedAt: expect.any(Date) },
       ]);
       expect(insertChain.onConflictDoUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
-          set: expect.objectContaining({ rating: 4 }),
+          set: expect.objectContaining({ rating, ratingExact }),
         }),
       );
     });
@@ -2013,12 +2109,117 @@ describe('BookRepository', () => {
 
       await repo.bulkSetRating([10], null, 7);
 
-      expect(insertChain.values).toHaveBeenCalledWith([{ userId: 7, bookId: 10, rating: null }]);
+      expect(insertChain.values).toHaveBeenCalledWith([{ userId: 7, bookId: 10, rating: null, ratingExact: null, updatedAt: expect.any(Date) }]);
       expect(insertChain.onConflictDoUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
-          set: expect.objectContaining({ rating: null }),
+          set: expect.objectContaining({ rating: null, ratingExact: null }),
         }),
       );
+    });
+
+    it('leaves stored CAWPILE scores alone when stars are set by hand, cleared included', async () => {
+      for (const rating of [3, null]) {
+        const insertChain = makeInsertChain();
+        const { tx, db } = ratingDb(insertChain);
+        const repo = new BookRepository(db as never);
+
+        await repo.bulkSetRating([10], rating, 7);
+
+        const set = insertChain.onConflictDoUpdate.mock.calls[0]![0].set as Record<string, unknown>;
+        expect(Object.keys(set).filter((key) => key.startsWith('cawpile'))).toEqual([]);
+        expect(Object.keys(insertChain.values.mock.calls[0]![0][0] as object).filter((key) => key.startsWith('cawpile'))).toEqual([]);
+        expect(new PgDialect().sqlToQuery(tx.execute.mock.calls[0]![0]).sql).not.toContain('cawpile');
+      }
+    });
+
+    it('stores CAWPILE scores beside the stars on the book and its latest finished read', async () => {
+      const insertChain = makeInsertChain();
+      const { tx, db } = ratingDb(insertChain);
+      const repo = new BookRepository(db as never);
+
+      await repo.bulkSetRating([10], 4, 7, CAWPILE);
+
+      const columns = {
+        rating: 4,
+        ratingExact: null,
+        cawpileVariant: 'fiction',
+        cawpileC: 9,
+        cawpileA: 8,
+        cawpileW: 9,
+        cawpileP: 7,
+        cawpileI: 8,
+        cawpileL: 8,
+        cawpileE: 10,
+      };
+      expect(insertChain.values).toHaveBeenCalledWith([{ userId: 7, bookId: 10, ...columns, updatedAt: expect.any(Date) }]);
+      expect(insertChain.onConflictDoUpdate).toHaveBeenCalledWith(expect.objectContaining({ set: { ...columns, updatedAt: expect.any(Date) } }));
+
+      const readUpdate = new PgDialect().sqlToQuery(tx.execute.mock.calls[0]![0]);
+      expect(readUpdate.sql).toContain(
+        'update "reading_attempts" set rating = $1, rating_exact = $2, cawpile_variant = $3, cawpile_c = $4, cawpile_a = $5, cawpile_w = $6, cawpile_p = $7, cawpile_i = $8, cawpile_l = $9, cawpile_e = $10',
+      );
+      expect(readUpdate.sql).toContain('order by ra.book_id, ra.ended_on desc nulls last, ra.id desc');
+      expect(readUpdate.params).toEqual([4, null, 'fiction', 9, 8, 9, 7, 8, 8, 10, 7, 10]);
+    });
+  });
+
+  describe('bulkClearCawpile', () => {
+    it('does nothing for an empty book id list', async () => {
+      const db = { transaction: vi.fn() };
+
+      await new BookRepository(db as never).bulkClearCawpile([], 7);
+
+      expect(db.transaction).not.toHaveBeenCalled();
+    });
+
+    it('clears the scores of each book and its latest finished read, leaving stars and updated_at alone', async () => {
+      const tx = { execute: vi.fn().mockResolvedValue(undefined) };
+      const db = { transaction: vi.fn((callback: (executor: typeof tx) => Promise<void>) => callback(tx)) };
+
+      await new BookRepository(db as never).bulkClearCawpile([10, 20], 7);
+
+      const dialect = new PgDialect();
+      const [book, read] = tx.execute.mock.calls.map(([query]) => dialect.sqlToQuery(query));
+      for (const statement of [book!, read!]) {
+        expect(statement.sql).toContain(
+          'set cawpile_variant = $1, cawpile_c = $2, cawpile_a = $3, cawpile_w = $4, cawpile_p = $5, cawpile_i = $6, cawpile_l = $7, cawpile_e = $8',
+        );
+        expect(statement.sql).not.toMatch(/\brating\b|rating_exact|updated_at/);
+        expect(statement.params.slice(0, 8)).toEqual([null, null, null, null, null, null, null, null]);
+      }
+      expect(book!.sql).toContain('update "user_book_ratings"');
+      expect(book!.sql).toContain('"user_book_ratings"."cawpile_variant" is not null');
+      expect(book!.params.slice(8)).toEqual([7, 10, 20]);
+      expect(read!.sql).toContain('update "reading_attempts"');
+      expect(read!.sql).toContain(`ra.outcome = 'completed' and ra.deleted_at is null`);
+      expect(read!.sql).toContain('order by ra.book_id, ra.ended_on desc nulls last, ra.id desc');
+      expect(read!.params.slice(8)).toEqual([7, 10, 20]);
+    });
+  });
+
+  describe('findCawpileByBookAndUser', () => {
+    it('answers the stored rating with its one-decimal score, or null when there is none', async () => {
+      const columns = { cawpileVariant: 'fiction', cawpileC: 9, cawpileA: 8, cawpileW: 9, cawpileP: 7, cawpileI: 8, cawpileL: 8, cawpileE: 10 };
+      const empty = {
+        cawpileVariant: null,
+        cawpileC: null,
+        cawpileA: null,
+        cawpileW: null,
+        cawpileP: null,
+        cawpileI: null,
+        cawpileL: null,
+        cawpileE: null,
+      };
+      for (const [rows, expected] of [
+        [[columns], { ...CAWPILE, score: 8.4 }],
+        [[empty], null],
+        [[], null],
+      ] as const) {
+        const chain = makeSelectChain('limit', rows);
+        const repo = new BookRepository({ select: vi.fn().mockReturnValue(chain) } as never);
+
+        await expect(repo.findCawpileByBookAndUser(10, 7)).resolves.toEqual(expected);
+      }
     });
   });
 });

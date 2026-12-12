@@ -8,6 +8,7 @@ import {
   type AiJobActionResponse,
   type AiJobList,
   type AppInfoResponse,
+  type BookGenerationRun,
   type StoryGuideHistory,
   type StoryGuideList,
   type StoryGuideSpeeds,
@@ -33,6 +34,7 @@ import {
   type TestUserSession,
 } from './e2e/authorization-matrix/authorization-matrix-harness';
 import { createEpubFixture } from './e2e/authorization-matrix/authorization-matrix-fixture-builder';
+import { waitForCondition } from './e2e/app-harness';
 
 const SCENARIO_TIMEOUT_MS = 120_000;
 
@@ -88,7 +90,7 @@ describe('Story guides (e2e)', { timeout: SCENARIO_TIMEOUT_MS }, () => {
 
   beforeAll(async () => {
     process.env.AI_ENCRYPTION_KEY = randomBytes(32).toString('hex');
-    ctx = await createAuthorizationMatrixE2EContext();
+    ctx = await createAuthorizationMatrixE2EContext({ stubAppAttest: true });
     await ctx.db.delete(schema.aiArtifacts);
     await ctx.db.delete(schema.aiJobs);
     await ctx.db.delete(schema.appSettings).where(sql`${schema.appSettings.key} like 'ai.%'`);
@@ -466,7 +468,14 @@ describe('Story guides (e2e)', { timeout: SCENARIO_TIMEOUT_MS }, () => {
     });
     const rates = ctx.app.get(AiStepRates, { strict: false });
     for (const seconds of [900, 10, 20, 30, 40, 50]) await rates.learn([timing('names', 'fast-e2e', seconds * 10_000)]);
-    await rates.learn([timing('ties', 'fast-e2e', 100_000), timing('lines', 'fast-e2e', 200_000), timing('review', 'careful-e2e', 300_000)]);
+    // A build is timed only once every step it runs has a speed on its model.
+    await rates.learn([
+      timing('ties', 'fast-e2e', 100_000),
+      timing('lines', 'fast-e2e', 200_000),
+      timing('profiles', 'fast-e2e', 150_000),
+      timing('summaries', 'fast-e2e', 50_000),
+      timing('review', 'careful-e2e', 300_000),
+    ]);
     const kept = await ctx.db
       .select()
       .from(schema.aiStepTimings)
@@ -488,6 +497,8 @@ describe('Story guides (e2e)', { timeout: SCENARIO_TIMEOUT_MS }, () => {
       { step: 'names', secondsPerCall: 30, builds: AI_STEP_TIMINGS_KEPT },
       { step: 'ties', secondsPerCall: 10, builds: 1 },
       { step: 'lines', secondsPerCall: 20, builds: 1 },
+      { step: 'profiles', secondsPerCall: 15, builds: 1 },
+      { step: 'summaries', secondsPerCall: 5, builds: 1 },
     ]);
 
     const reset = { connectionId: connection!.id, model: 'careful-e2e' };
@@ -517,5 +528,57 @@ describe('Story guides (e2e)', { timeout: SCENARIO_TIMEOUT_MS }, () => {
 
     await ctx.db.delete(schema.appSettings).where(eq(schema.appSettings.key, 'ai.slots'));
     await ctx.db.delete(schema.aiConnections).where(eq(schema.aiConnections.id, connection!.id));
+  });
+
+  it('previews cached eligibility and queues each eligible story guide once with a persisted estimate', async () => {
+    await setFeature(true);
+    const { textKey } = await statusOnceRead(builder);
+    await statusOnceRead(builder, shortBook.bookId);
+    expect(textKey).toBeTruthy();
+    await ctx.db.delete(schema.aiJobs).where(eq(schema.aiJobs.subjectKey, textKey!));
+    const url = '/books/generation/story-guides';
+    const selection = { bookIds: [book.bookId, shortBook.bookId, book.bookId] };
+    expect((await call(reader, 'POST', url, selection)).statusCode).toBe(403);
+    expect((await call(outsider, 'POST', `${url}/preview`, selection)).statusCode).toBe(404);
+    expect((await call(builder, 'POST', url, { ...selection, rebuild: true })).statusCode).toBe(400);
+    const preview = await call(builder, 'POST', `${url}/preview`, selection);
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toEqual({ selected: 2, skipped: 1, reasons: { 'too-short': 1 } });
+    const managerPreview = await call(settingsAdmin, 'POST', `${url}/preview`, selection);
+    expect(managerPreview.json()).toEqual({ selected: 2, skipped: 1, reasons: { 'too-short': 1 }, estimatedCost: null });
+
+    const submitted = await call(builder, 'POST', url, selection);
+    expect(submitted.statusCode).toBe(202);
+    const resultUrl = `/books/generation/${submitted.json<BookGenerationRun>().id}`;
+    expect((await call(reader, 'GET', resultUrl)).statusCode).toBe(404);
+    await waitForCondition(async () => {
+      expect((await call(builder, 'GET', resultUrl)).json<BookGenerationRun>()).toMatchObject({
+        status: 'completed',
+        total: 2,
+        queued: 1,
+        skipped: 1,
+        failed: 0,
+        issues: [{ bookId: shortBook.bookId, reason: 'too-short' }],
+      });
+    }, 30_000);
+    const [job] = await ctx.db.select().from(schema.aiJobs).where(eq(schema.aiJobs.subjectKey, textKey!));
+    expect(job).toMatchObject({ kind: 'build', requestedBy: builder.userId, estimate: { words: expect.any(Number) } });
+
+    await ctx.db.update(schema.bookFiles).set({ format: 'pdf' }).where(eq(schema.bookFiles.id, shortBook.bookFileId));
+    const repeatSelection = { bookIds: [book.bookId, shortBook.bookId] };
+    const repeatPreview = await call(builder, 'POST', `${url}/preview`, repeatSelection);
+    expect(repeatPreview.json()).toMatchObject({ skipped: 2, reasons: { job_active: 1, 'no-story-text': 1 } });
+    const repeat = await call(builder, 'POST', url, repeatSelection);
+    expect(repeat.statusCode).toBe(202);
+    await waitForCondition(async () => {
+      const result = await call(builder, 'GET', `/books/generation/${repeat.json<BookGenerationRun>().id}`);
+      expect(result.json<BookGenerationRun>()).toMatchObject({
+        status: 'completed',
+        queued: 0,
+        skipped: 2,
+        failed: 0,
+        issues: [{ reason: 'job_active' }, { reason: 'no-story-text' }],
+      });
+    }, 30_000);
   });
 });

@@ -1,7 +1,7 @@
-ARG NODE_IMAGE=node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+ARG NODE_IMAGE=node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392
 
 FROM ${NODE_IMAGE} AS base
-RUN npm install -g pnpm@11.28.9
+RUN npm install -g pnpm@12.29.0
 
 # Stage 1: Build client
 FROM base AS client-builder
@@ -15,13 +15,16 @@ RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store \
     pnpm install --filter client... --frozen-lockfile
 
 COPY packages/ ./packages/
-COPY client/ ./client/
-# pnpm 11 defaults verifyDepsBeforeRun to "install", so running a script
-# re-installs first. Each stage installed its own filtered subset with a frozen
-# lockfile two steps up, and no stage carries the whole workspace, so that
+# pnpm defaults verifyDepsBeforeRun to "install", so running a script
+# re-installs first. Each stage installs its own filtered subset with a frozen
+# lockfile, and no stage carries the whole workspace, so that
 # re-install is both redundant and wrong: it resolves against a partial
 # workspace. In the server stage it is fatal, because only server/ is present and
 # the patches for packages it does not install then look unused.
+# Vue's SFC compiler needs these declarations to resolve imported prop types.
+RUN pnpm --config.verify-deps-before-run=false --filter @bookorbit/types run build
+
+COPY client/ ./client/
 RUN pnpm --config.verify-deps-before-run=false --filter client run build-only
 
 # Stage 2: Build server + create deploy bundle
@@ -57,8 +60,10 @@ COPY server/requirements/kobo-cloudscraper.txt /tmp/kobo-cloudscraper-requiremen
 
 # pip is build-only here. Leaving it installed also leaves pip/_vendor/vendor.txt,
 # which Trivy reads as installed msgpack and setuptools and fails the image scan on.
+# font-liberation: poppler maps PDF fonts that are not embedded (Helvetica, Times, Courier) to
+# system fonts. With none installed, pdftoppm drops that text, exits 0, and the cover is blank.
 RUN apk upgrade --no-cache && \
-    apk add --no-cache 'libexpat>=2.9.0-r0' poppler-utils djvulibre util-linux su-exec ffmpeg python3 py3-pip tini tzdata && \
+    apk add --no-cache 'libexpat>=2.9.0-r0' poppler-utils font-liberation djvulibre util-linux su-exec ffmpeg python3 py3-pip tini tzdata && \
     python3 -m venv /opt/bookorbit-python && \
     /opt/bookorbit-python/bin/python -m pip install --no-cache-dir -r /tmp/kobo-cloudscraper-requirements.txt && \
     /opt/bookorbit-python/bin/python -m pip uninstall -y pip && \

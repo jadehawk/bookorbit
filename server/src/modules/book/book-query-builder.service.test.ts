@@ -11,6 +11,8 @@ vi.mock('drizzle-orm', () => {
   return {
     and: vi.fn((...clauses: unknown[]) => ({ type: 'and', clauses })),
     or: vi.fn((...clauses: unknown[]) => ({ type: 'or', clauses })),
+    arrayOverlaps: vi.fn((column: unknown, values: unknown[]) => ({ type: 'arrayOverlaps', column, values })),
+    arrayContains: vi.fn((column: unknown, values: unknown[]) => ({ type: 'arrayContains', column, values })),
     eq: vi.fn((left: unknown, right: unknown) => ({ type: 'eq', left, right })),
     ne: vi.fn((left: unknown, right: unknown) => ({ type: 'ne', left, right })),
     gt: vi.fn((left: unknown, right: unknown) => ({ type: 'gt', left, right })),
@@ -46,13 +48,24 @@ import {
   READ_ALONG_FORMAT_PRIORITY,
   SORT_FIELDS,
   customRuleField,
+  isCawpileRuleField,
   type CustomMetadataFieldType,
   type RuleField,
   type RuleOperator,
 } from '@bookorbit/types';
 
 import { accentInsensitiveIlike } from '../../common/utils/accent-insensitive-search.utils';
-import { aiArtifacts, authors, bookCustomMetadataValues, bookFileTexts, bookMetadata, books, collections } from '../../db/schema';
+import {
+  aiArtifacts,
+  authors,
+  bookCustomMetadataValues,
+  bookFileTexts,
+  bookMetadata,
+  bookSeries,
+  books,
+  collections,
+  narrators,
+} from '../../db/schema';
 import { BookQueryBuilder } from './book-query-builder.service';
 import { BookSortBuilder } from './book-sort-builder.service';
 
@@ -147,6 +160,7 @@ const USER_CTX = { accessibleLibraryIds: [1] as number[], userId: 10 };
 function buildValueFor(operator: RuleOperator, field: RuleField): { value?: unknown; valueTo?: unknown } {
   const numericFields: RuleField[] = [
     'publishedYear',
+    'originalPublishedYear',
     'seriesIndex',
     'pageCount',
     'fileSize',
@@ -157,6 +171,12 @@ function buildValueFor(operator: RuleOperator, field: RuleField): { value?: unkn
   ];
   const dateFields: RuleField[] = ['publishedDate', 'addedAt', 'startedAt', 'finishedAt'];
   const isNumericField = numericFields.includes(field);
+
+  if (isCawpileRuleField(field) && operator !== 'isEmpty' && operator !== 'isNotEmpty') {
+    if (field === 'cawpileKind') return { value: 'fiction' };
+    const [value, valueTo] = field === 'cawpileScore' ? [7.5, 8.6] : [8, 9];
+    return operator === 'between' ? { value, valueTo } : { value };
+  }
 
   switch (operator) {
     case 'isEmpty':
@@ -169,6 +189,7 @@ function buildValueFor(operator: RuleOperator, field: RuleField): { value?: unkn
     case 'isLocked':
     case 'isUnlocked':
     case 'isUpNext':
+    case 'hasGaps':
     case 'isTrue':
     case 'isFalse':
       return {};
@@ -476,11 +497,10 @@ describe('BookQueryBuilder', () => {
 
     const result = builder.buildOrderBy([{ field: 'seriesIndex', dir: 'desc' }]);
 
-    expect(result).toHaveLength(4);
-    expect(raw).toHaveBeenCalledTimes(3);
-    expect(raw).toHaveBeenNthCalledWith(1, 'DESC');
-    expect(raw).toHaveBeenNthCalledWith(2, 'DESC');
-    expect(raw).toHaveBeenNthCalledWith(3, 'DESC');
+    // Unit rank, run, number, literal tie break, then the series name.
+    expect(result).toHaveLength(6);
+    expect(raw).toHaveBeenCalledTimes(5);
+    for (const call of [1, 2, 3, 4, 5]) expect(raw).toHaveBeenNthCalledWith(call, 'DESC');
   });
 
   it('falls back to default order when runtime direction is invalid', () => {
@@ -847,78 +867,53 @@ describe('field coverage smoke tests', () => {
 });
 
 describe('buildQuickSearch', () => {
-  it('passes an unaccented author query through every accent-insensitive text predicate', () => {
-    const { builder } = makeBuilder();
-    vi.mocked(accentInsensitiveIlike).mockClear();
-
-    builder.buildQuickSearch('gracian');
-
-    expect(accentInsensitiveIlike).toHaveBeenCalledTimes(6);
-    expect(accentInsensitiveIlike).toHaveBeenCalledWith(expect.anything(), '%gracian%');
+  beforeEach(() => {
+    vi.clearAllMocks();
   });
 
-  it('matches subtitle alongside title, series, author, and narrator', () => {
+  it('collects matching book IDs from all six accent-insensitive fields', () => {
     const { builder } = makeBuilder();
 
-    const result = builder.buildQuickSearch('tolkien') as any;
+    const result = builder.buildQuickSearch('gracian', [1]);
 
-    expect(result).toMatchObject({ type: 'or' });
-    expect(result.clauses).toHaveLength(6);
-    expect(result.clauses[0]).toMatchObject({ type: 'accentInsensitiveIlike', left: bookMetadata.title, pattern: '%tolkien%' });
-    expect(result.clauses[1]).toMatchObject({ type: 'accentInsensitiveIlike', left: bookMetadata.subtitle, pattern: '%tolkien%' });
-    expect(result.clauses[2]).toMatchObject({ type: 'sql' });
-    expect(result.clauses[3]).toMatchObject({ type: 'accentInsensitiveIlike', left: bookMetadata.seriesName, pattern: '%tolkien%' });
-    expect(result.clauses[4]).toMatchObject({ type: 'sql' });
-    expect(result.clauses[5]).toMatchObject({ type: 'sql' });
+    expect(result).toMatchObject({ type: 'inArray', left: books.id });
+    expect(collectSqlText(result).join(' ')).toContain('union all');
+    expect(vi.mocked(accentInsensitiveIlike).mock.calls).toEqual(
+      [bookMetadata.title, bookMetadata.subtitle, bookMetadata.seriesName, authors.name, bookSeries.name, narrators.name].map((column) => [
+        column,
+        '%gracian%',
+      ]),
+    );
   });
 
-  it('uses phrase containment without trigram expansion for multi-word searches', () => {
-    const { builder } = makeBuilder();
-    vi.mocked(accentInsensitiveIlike).mockClear();
-
-    const result = builder.buildQuickSearch('The Wax Child');
-
-    expect(accentInsensitiveIlike).toHaveBeenCalledTimes(6);
-    expect(accentInsensitiveIlike).toHaveBeenCalledWith(expect.anything(), '%The Wax Child%');
-    expect(accentInsensitiveIlike).toHaveBeenCalledWith(bookMetadata.subtitle, '%The Wax Child%');
-    expect(collectSqlText(result).join(' ')).not.toContain(' % ');
-  });
-
-  it('escapes LIKE special characters in q', () => {
+  it.each([
+    ['The Wax Child', '%The Wax Child%'],
+    ['50% off', '%50\\% off%'],
+    ['book_one', '%book\\_one%'],
+  ])('uses literal phrase containment for %s', (query, pattern) => {
     const { builder } = makeBuilder();
 
-    const result = builder.buildQuickSearch('50% off') as any;
+    builder.buildQuickSearch(query, [1]);
 
-    expect(result.clauses[0]).toMatchObject({ type: 'accentInsensitiveIlike', pattern: '%50\\% off%' });
-    expect(result.clauses[1]).toMatchObject({ type: 'accentInsensitiveIlike', left: bookMetadata.subtitle, pattern: '%50\\% off%' });
-    expect(result.clauses[3]).toMatchObject({ type: 'accentInsensitiveIlike', pattern: '%50\\% off%' });
+    expect(vi.mocked(accentInsensitiveIlike).mock.calls.map(([, term]) => term)).toEqual(Array(6).fill(pattern));
   });
 
-  it('escapes underscore in q', () => {
-    const { builder } = makeBuilder();
-
-    const result = builder.buildQuickSearch('book_one') as any;
-
-    expect(result.clauses[0]).toMatchObject({ type: 'accentInsensitiveIlike', pattern: '%book\\_one%' });
-    expect(result.clauses[1]).toMatchObject({ type: 'accentInsensitiveIlike', left: bookMetadata.subtitle, pattern: '%book\\_one%' });
-  });
-
-  it('uses the same containment predicate for two-character queries', () => {
-    const { builder } = makeBuilder();
-
-    const result = builder.buildQuickSearch('du') as any;
-
-    expect(result.clauses[0]).toMatchObject({ type: 'accentInsensitiveIlike', pattern: '%du%' });
-    expect(result.clauses[1]).toMatchObject({ type: 'accentInsensitiveIlike', left: bookMetadata.subtitle, pattern: '%du%' });
-    expect(result.clauses[3]).toMatchObject({ type: 'accentInsensitiveIlike', pattern: '%du%' });
-  });
-
-  it('calls db.select three times for author, series membership, and narrator exists subqueries', () => {
+  it.each(['du', 'a_b'])('retains per-book containment for %s', (query) => {
     const { builder, db } = makeBuilder();
 
-    builder.buildQuickSearch('dune');
+    const result = builder.buildQuickSearch(query, [1]);
 
+    expect(result).toMatchObject({ type: 'or', clauses: expect.arrayContaining([expect.objectContaining({ left: bookMetadata.subtitle })]) });
+    expect(collectSqlText(result).filter((text) => text.includes('exists'))).toHaveLength(3);
     expect(db.select).toHaveBeenCalledTimes(3);
+  });
+
+  it('supports trigram lookups for non-ASCII letters', () => {
+    const { builder } = makeBuilder();
+
+    const result = builder.buildQuickSearch('東京駅', [1]);
+
+    expect(result).toMatchObject({ type: 'inArray', left: books.id });
   });
 });
 
@@ -930,7 +925,7 @@ describe('buildWhere with q', () => {
 
     expect(where).toMatchObject({ type: 'and' });
     expect(where.clauses).toHaveLength(2);
-    expect(where.clauses[1]).toMatchObject({ type: 'or' });
+    expect(where.clauses[1]).toMatchObject({ type: 'inArray', left: books.id });
   });
 
   it('ANDs q condition with existing filter', () => {
@@ -942,7 +937,7 @@ describe('buildWhere with q', () => {
     }) as any;
 
     expect(where.clauses).toHaveLength(3);
-    expect(where.clauses[2]).toMatchObject({ type: 'or' });
+    expect(where.clauses[2]).toMatchObject({ type: 'inArray', left: books.id });
   });
 
   it('ignores q when empty string', () => {
@@ -1075,6 +1070,17 @@ describe('numericRuleToSql (via pageCount and publishedYear)', () => {
     expect(getRuleSql(where)).toMatchObject({ type: 'ne' });
   });
 
+  it.each([
+    ['gte', 'gte'],
+    ['isEmpty', 'isNull'],
+  ] as const)('originalPublishedYear %s reads its own column, not the published year', (operator, type) => {
+    const { builder } = makeBuilder();
+    const where = builder.buildWhere(wrapRule({ type: 'rule', field: 'originalPublishedYear', operator, value: 1950 }) as never, BASE_CTX) as any;
+    const clause = getRuleSql(where);
+    expect(clause).toMatchObject({ type });
+    expect(collectColumnNames(clause)).toEqual(['original_published_year']);
+  });
+
   it('filters file size through the selected primary file', () => {
     const { builder } = makeBuilder();
     const where = builder.buildWhere(wrapRule({ type: 'rule', field: 'fileSize', operator: 'gte', value: 10_485_760 }) as never, BASE_CTX) as any;
@@ -1083,6 +1089,67 @@ describe('numericRuleToSql (via pageCount and publishedYear)', () => {
     expect(clause).toMatchObject({ type: 'gte', right: 10_485_760 });
     expect(clause.left).toMatchObject({ type: 'sql' });
     expect(collectColumnNames(clause.left)).toEqual(expect.arrayContaining(['size_bytes', 'id', 'primary_file_id']));
+  });
+
+  it.each([
+    ['pageCount', 100.5],
+    ['pageCount', 3_000_000_000],
+    ['publishedYear', 2000.5],
+    ['originalPublishedYear', 1999.5],
+    ['metadataScore', 50.5],
+    ['fileSize', 1500.5],
+    ['fileSize', 5_000_000_000],
+  ] as const)('binds %s %d against its integer column as numeric', (field, value) => {
+    const { builder } = makeBuilder();
+    const where = builder.buildWhere(wrapRule({ type: 'rule', field, operator: 'gte', value }) as never, BASE_CTX) as any;
+
+    expect(getRuleSql(where)).toMatchObject({ type: 'gte', right: { type: 'sql', text: '::numeric', values: [value] } });
+  });
+
+  it('binds both ends of a fractional range as numeric', () => {
+    const { builder } = makeBuilder();
+    const where = builder.buildWhere(
+      wrapRule({ type: 'rule', field: 'pageCount', operator: 'between', value: 99.5, valueTo: 101.5 }) as never,
+      BASE_CTX,
+    ) as any;
+    const clause = getRuleSql(where);
+
+    expect(clause.clauses[0]).toMatchObject({ type: 'gte', right: { type: 'sql', text: '::numeric', values: [99.5] } });
+    expect(clause.clauses[1]).toMatchObject({ type: 'lte', right: { type: 'sql', text: '::numeric', values: [101.5] } });
+  });
+
+  it('keeps a whole value in range as a plain parameter so the index still applies', () => {
+    const { builder } = makeBuilder();
+    const where = builder.buildWhere(wrapRule({ type: 'rule', field: 'pageCount', operator: 'gte', value: 2_147_483_647 }) as never, BASE_CTX) as any;
+
+    expect(getRuleSql(where)).toMatchObject({ type: 'gte', right: 2_147_483_647 });
+  });
+
+  it("binds a fractional value against the reader's own whole-star rating as numeric", () => {
+    const { builder } = makeBuilder();
+    const where = builder.buildWhere(wrapRule({ type: 'rule', field: 'rating', operator: 'gte', value: 3.5 }) as never, USER_CTX) as any;
+    const clause = getRuleSql(where) as any;
+
+    expect(clause.values[1]).toMatchObject({ type: 'sql', text: '::numeric', values: [3.5] });
+  });
+
+  it('binds a fractional community rating count as numeric but leaves a fractional community rating plain', () => {
+    const { builder } = makeBuilder();
+    const count = getRuleSql(
+      builder.buildWhere(
+        wrapRule({ type: 'rule', field: 'communityRatingCount', operator: 'gte', value: 10.5, provider: 'any' }) as never,
+        USER_CTX,
+      ) as any,
+    ) as any;
+    const rating = getRuleSql(
+      builder.buildWhere(
+        wrapRule({ type: 'rule', field: 'communityRating', operator: 'gte', value: 4.2, provider: 'any' }) as never,
+        USER_CTX,
+      ) as any,
+    ) as any;
+
+    expect(count.values[0].whereClause.clauses[1]).toMatchObject({ type: 'gte', right: { type: 'sql', text: '::numeric', values: [10.5] } });
+    expect(rating.values[0].whereClause.clauses[1]).toMatchObject({ type: 'gte', right: 4.2 });
   });
 });
 
@@ -1122,6 +1189,50 @@ describe('authorRuleToSql', () => {
     const { builder } = makeBuilder();
     const where = builder.buildWhere(wrapRule({ type: 'rule', field: 'author', operator: 'isNotEmpty' }) as never, USER_CTX) as any;
     expect(getRuleSql(where)).toMatchObject({ type: 'sql' });
+  });
+});
+
+describe('narratorRuleToSql', () => {
+  it('matches any linked narrator accent-insensitively', () => {
+    const { builder } = makeBuilder();
+    const where = builder.buildWhere(
+      wrapRule({ type: 'rule', field: 'narrator', operator: 'includesAny', value: ['Ray Porter'] }) as never,
+      USER_CTX,
+    ) as any;
+    expect(getRuleSql(where)).toMatchObject({ type: 'sql' });
+    expect(accentInsensitiveIlike).toHaveBeenCalledWith(narrators.name, '%Ray Porter%');
+  });
+
+  it('builds one narrator subquery per includesAll value', () => {
+    const { builder, db } = makeBuilder();
+    builder.buildWhere(wrapRule({ type: 'rule', field: 'narrator', operator: 'includesAll', value: ['Ray Porter', 'Jeff Hays'] }) as never, {
+      accessibleLibraryIds: [1],
+      userId: 10,
+    });
+    expect(db.select).toHaveBeenCalledTimes(2);
+    expect(accentInsensitiveIlike).toHaveBeenCalledWith(narrators.name, '%Ray Porter%');
+    expect(accentInsensitiveIlike).toHaveBeenCalledWith(narrators.name, '%Jeff Hays%');
+  });
+
+  it('excludesAll negates the narrator subquery', () => {
+    const { builder } = makeBuilder();
+    const where = builder.buildWhere(
+      wrapRule({ type: 'rule', field: 'narrator', operator: 'excludesAll', value: ['Ray Porter'] }) as never,
+      USER_CTX,
+    ) as any;
+    expect(getRuleSql(where)).toMatchObject({ type: 'not', value: { type: 'sql' } });
+  });
+
+  it('excludesAll with no names keeps every book', () => {
+    const { builder } = makeBuilder();
+    const where = builder.buildWhere(wrapRule({ type: 'rule', field: 'narrator', operator: 'excludesAll', value: [] }) as never, USER_CTX) as any;
+    expect(getRuleSql(where)).toMatchObject({ type: 'sql', text: '1 = 1' });
+  });
+
+  it('isEmpty matches books with no linked narrator', () => {
+    const { builder } = makeBuilder();
+    const where = builder.buildWhere(wrapRule({ type: 'rule', field: 'narrator', operator: 'isEmpty' }) as never, USER_CTX) as any;
+    expect(getRuleSql(where)).toMatchObject({ type: 'not', value: { type: 'sql' } });
   });
 });
 
@@ -2081,6 +2192,46 @@ describe('seriesStatusRuleToSql', () => {
     );
   });
 
+  it('hasGaps keeps books whose series the shared gap expression flags, with no user needed', () => {
+    const { builder } = makeBuilder();
+    const where = builder.buildWhere(wrapRule({ type: 'rule', field: 'seriesStatus', operator: 'hasGaps' }) as never, BASE_CTX) as any;
+    const text = collectSqlText(getRuleSql(where)).join(' ').replaceAll(/\s+/g, ' ').toLowerCase();
+
+    expect(text).toContain(' in ( select ');
+    expect(text).toContain('group by');
+    expect(text).toContain('having');
+    expect(text).toContain("~ '^[0-9]{1,9}$'");
+    expect(text).toContain('between 1 and');
+  });
+
+  it('hasGaps judges a series over the libraries and content filters the query may see', () => {
+    const { builder } = makeBuilder();
+    const contentFilters = { ...EMPTY_CONTENT_FILTER_RULES, excludeTagIds: [7] };
+    const where = builder.buildWhere(wrapRule({ type: 'rule', field: 'seriesStatus', operator: 'hasGaps' }) as never, {
+      accessibleLibraryIds: [1, 2],
+      implicitLibraryId: 2,
+      contentFilters,
+    }) as any;
+
+    // Shape: and(libraryScope, implicitLibrary, and(ruleSql), ...contentFilters)
+    const rule = where.clauses[2].clauses[0];
+    const scope = (rule.values as any[]).find((value) => value?.type === 'and');
+    expect(scope.clauses[0]).toMatchObject({ type: 'inArray', right: [1, 2] });
+    expect(scope.clauses[0].left).toBe(books.libraryId);
+    expect(scope.clauses[1]).toMatchObject({ type: 'eq', right: 2 });
+    expect(scope.clauses[1].left).toBe(books.libraryId);
+    expect(scope.clauses).toHaveLength(3);
+  });
+
+  it('hasGaps leaves content filters out of the gap scope when the query has none', () => {
+    const { builder } = makeBuilder();
+    const where = builder.buildWhere(wrapRule({ type: 'rule', field: 'seriesStatus', operator: 'hasGaps' }) as never, BASE_CTX) as any;
+    const scope = (getRuleSql(where).values as any[]).find((value) => value?.type === 'and');
+
+    expect(scope.clauses).toHaveLength(1);
+    expect(scope.clauses[0]).toMatchObject({ type: 'inArray', right: [1] });
+  });
+
   it('rejects an invalid operator for seriesStatus', () => {
     const { builder } = makeBuilder();
     expect(() => builder.buildWhere(wrapRule({ type: 'rule', field: 'seriesStatus', operator: 'isFinished' }) as never, USER_CTX)).toThrow(
@@ -2215,13 +2366,9 @@ describe('BookQueryBuilder.buildCollapseOrderBy', () => {
     expect(result).toContain('DESC NULLS LAST');
   });
 
-  it('generates user-scoped subquery for lastReadAt', () => {
+  it('orders lastReadAt on the joined last-read row set, not a per-row subquery', () => {
     const result = collapseOrderBy([{ field: 'lastReadAt', dir: 'asc' }], 7);
-    expect(result).toContain('rs.user_id = $1 AND rs.book_id = r.id');
-    expect(result).toContain('bf.book_id = r.id AND rp.user_id = $2');
-    expect(result).toContain('ASC NULLS LAST');
-    expect(result).toContain('SELECT max(rp.last_read_at)');
-    expect(result).not.toContain('max(rp.updated_at)');
+    expect(result).toBe('book_last_read.last_read_at ASC NULLS LAST, r.id ASC');
   });
 
   it('generates user-scoped subquery for finishedAt', () => {
@@ -2247,6 +2394,10 @@ describe('BookQueryBuilder.buildCollapseOrderBy', () => {
     expect(collapseOrderBy([{ field: 'publishedYear', dir: 'asc' }], 1)).toBe('published_year ASC NULLS LAST, r.id ASC');
   });
 
+  it('generates originalPublishedYear sort', () => {
+    expect(collapseOrderBy([{ field: 'originalPublishedYear', dir: 'desc' }], 1)).toBe('original_published_year DESC NULLS LAST, r.id ASC');
+  });
+
   it('generates publishedDate sort with year fallback', () => {
     expect(collapseOrderBy([{ field: 'publishedDate', dir: 'desc' }], 1)).toBe(
       'coalesce(published_date, make_date(published_year, 1, 1)) DESC NULLS LAST, r.id ASC',
@@ -2255,6 +2406,21 @@ describe('BookQueryBuilder.buildCollapseOrderBy', () => {
 
   it('generates rating sort', () => {
     expect(collapseOrderBy([{ field: 'rating', dir: 'desc' }], 1)).toBe('rating DESC NULLS LAST, r.id ASC');
+  });
+
+  it('generates CAWPILE sorts on the representative row with unscored books last both ways', () => {
+    expect(collapseOrderBy([{ field: 'cawpileScore', dir: 'desc' }], 1)).toBe('r.cawpile_score_tenths DESC NULLS LAST, r.id ASC');
+    expect(collapseOrderBy([{ field: 'cawpileScore', dir: 'asc' }], 1)).toBe('r.cawpile_score_tenths ASC NULLS LAST, r.id ASC');
+    expect(collapseOrderBy([{ field: 'cawpileP', dir: 'asc' }], 1)).toBe('r.cawpile_p ASC NULLS LAST, r.id ASC');
+    expect(
+      collapseOrderBy(
+        [
+          { field: 'title', dir: 'asc' },
+          { field: 'cawpileE', dir: 'desc' },
+        ],
+        1,
+      ),
+    ).toBe('sort_title ASC NULLS LAST, r.cawpile_e DESC NULLS LAST, r.id ASC');
   });
 
   it('generates publisher sort', () => {

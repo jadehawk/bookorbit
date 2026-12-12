@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { SQL } from 'drizzle-orm';
 
+import type { BookCard } from '@bookorbit/types';
+
+import { attachCardGuides } from './book-card-guides';
+import { attachCardLinks } from './book-card-links';
 import { BookRepository } from './book.repository';
 
 @Injectable()
@@ -35,8 +39,22 @@ export class BookReadService {
     return this.bookRepo.findCardsCollapsed(opts);
   }
 
-  countWhere(where: SQL | undefined): Promise<number> {
-    return this.bookRepo.countWhere(where);
+  findCardsLinkCollapsed(opts: Parameters<BookRepository['findCardsLinkCollapsed']>[0]) {
+    return this.bookRepo.findCardsLinkCollapsed(opts);
+  }
+
+  /** Fills `linked` on cards whose book has editions the viewer can see (`accessWhere`). */
+  attachCardLinks(cards: BookCard[], accessWhere: SQL | undefined): Promise<void> {
+    return attachCardLinks(this.bookRepo, cards, () => accessWhere);
+  }
+
+  /** Marks cards of books that have a built story guide, for pages that assemble cards outside the book module. */
+  attachCardGuides(cards: BookCard[]): Promise<void> {
+    return attachCardGuides(this.bookRepo, cards);
+  }
+
+  countBooksAndWorks(where: SQL | undefined): Promise<{ bookCount: number; workCount: number }> {
+    return this.bookRepo.countBooksAndWorks(where);
   }
 
   findLibraryIdsByBookIds(bookIds: number[]) {

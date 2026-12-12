@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { defineAsyncComponent } from 'vue'
+import { useBookGenerationSelection } from '@/features/book-generation/composables/useBookGeneration'
 import SelectionActionBar from '@/components/SelectionActionBar.vue'
 import BookQuickView from '@/features/book/components/BookQuickView.vue'
 import BulkEditMetadataDialog from '@/features/book/components/BulkEditMetadataDialog.vue'
@@ -10,15 +11,18 @@ import AddToCollectionSheet from '@/features/collection/components/AddToCollecti
 import SendBookDialog from '@/features/email/components/SendBookDialog.vue'
 import type { BookListPage } from '@/features/book/composables/useBookListPage'
 
+const BookGenerationDialog = defineAsyncComponent(() => import('@/features/book-generation/components/BookGenerationDialog.vue'))
 const MergeBooksSheet = defineAsyncComponent(() => import('@/features/book/components/merge/MergeBooksSheet.vue'))
 const LinkBooksSheet = defineAsyncComponent(() => import('@/features/book/components/link/LinkBooksSheet.vue'))
 
 /** The selection bar and every sheet and dialog a book listing opens from it or from a book's menu. */
-defineProps<{
+const props = defineProps<{
   page: BookListPage
   /** Offers "Remove from collection" in the selection bar. */
   inCollection?: boolean
 }>()
+
+const generation = useBookGenerationSelection(() => props.page.selectedIds)
 
 const emit = defineEmits<{ removeFromCollection: [] }>()
 
@@ -36,7 +40,11 @@ function handleRemoveFromCollection() {
   />
 
   <SelectionActionBar
+    allow-generation
+    @open-generation="generation.open"
+    :read-only-selection="page.readOnlySelection"
     :metadata-editable="page.canEditSelectionMetadata"
+    :can-delete="page.canDeleteSelection"
     :visible="page.selectionMode"
     :count="page.selectedCount"
     :in-flight="page.inFlight"
@@ -44,6 +52,7 @@ function handleRemoveFromCollection() {
     :merge="page.mergeSelection"
     :link="page.linkSelection"
     :linked-selected="page.selectionHasLinked"
+    :other-editions="page.selectionOtherEditions"
     @send="page.openSendBook"
     @download="page.handleDownloadFiles"
     @export-metadata="page.openMetadataExport"
@@ -66,6 +75,8 @@ function handleRemoveFromCollection() {
     @cancel-in-flight="page.cancelInFlight"
     @hide-in-flight="page.hideInFlight"
   />
+
+  <BookGenerationDialog v-if="generation.selection.value" :selection="generation.selection.value" @close="generation.close" />
 
   <MetadataExportDialog
     :open="page.metadataExportOpen"
@@ -115,6 +126,7 @@ function handleRemoveFromCollection() {
     :open="page.deleteBookId !== null"
     :deleting="page.deletingBook"
     :linked="page.pendingDeleteLinked"
+    :editions="page.deleteEditions"
     @confirm="page.confirmDelete"
     @cancel="page.cancelDelete"
   />

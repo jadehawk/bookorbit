@@ -14,6 +14,7 @@ import SortPanel from '@/features/book/components/sort-filter/SortPanel.vue'
 import BookShuffleButton from '@/features/book/components/BookShuffleButton.vue'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import BrowseHeader from '@/components/browse-header/BrowseHeader.vue'
+import BrowseHeaderFacts from '@/components/browse-header/BrowseHeaderFacts.vue'
 import BrowseSearchField from '@/components/browse-header/BrowseSearchField.vue'
 import BrowseSortControl from '@/components/browse-header/BrowseSortControl.vue'
 import BrowseFilterControl from '@/components/browse-header/BrowseFilterControl.vue'
@@ -22,10 +23,13 @@ import FormatFacetChips from '@/components/browse-header/FormatFacetChips.vue'
 import BrowseViewControls from '@/components/browse-header/BrowseViewControls.vue'
 import BrowsePageMenu from '@/components/browse-header/BrowsePageMenu.vue'
 import BrowseScanButton from '@/components/browse-header/BrowseScanButton.vue'
-import { barDivider, formatChipFacets, outlineButton } from '@/components/browse-header/browse-header'
+import { barDivider, formatChipFacets, outlineButton, type BrowseHeaderFact } from '@/components/browse-header/browse-header'
+import { useBookCountFacts } from '@/components/browse-header/useBookCountFacts'
+import { entityCount, type CountableEntity } from '@/lib/entity-count'
 import { cn } from '@/lib/utils'
 import ViewHeaderDisplayControls from '@/components/view-header/ViewHeaderDisplayControls.vue'
 import BookUploadModal from '@/features/library/components/BookUploadModal.vue'
+import { useBookGenerationSelection } from '@/features/book-generation/composables/useBookGeneration'
 import SelectionActionBar from '@/components/SelectionActionBar.vue'
 import AddToCollectionSheet from '@/features/collection/components/AddToCollectionSheet.vue'
 import MoveToLibrarySheet from '@/features/book/components/MoveToLibrarySheet.vue'
@@ -55,6 +59,7 @@ import { useFilterTokens } from '@/features/book/composables/useFilterTokens'
 import { useSortBarLabels } from '@/features/book/composables/useSortFields'
 import { useLibraryFacets } from '@/features/library/composables/useLibraryFacets'
 import { useLibraryHeaderFacts } from '@/features/library/composables/useLibraryHeaderFacts'
+import { useLibraryContentRefresh } from '@/features/library/composables/useLibraryContentRefresh'
 import { formatFilterValueLabel, sortFieldLabel } from '@/features/book/lib/filter-labels'
 import { formatBytes } from '@/lib/formatting'
 import { formatRelativeTimeFromNow } from '@/i18n/formatters'
@@ -78,6 +83,7 @@ import EntityNotFound from '@/components/EntityNotFound.vue'
 import { type QuerySelectionState } from '@/features/book/composables/useBookBulkActions'
 
 const MergeBooksSheet = defineAsyncComponent(() => import('@/features/book/components/merge/MergeBooksSheet.vue'))
+const BookGenerationDialog = defineAsyncComponent(() => import('@/features/book-generation/components/BookGenerationDialog.vue'))
 const LinkBooksSheet = defineAsyncComponent(() => import('@/features/book/components/link/LinkBooksSheet.vue'))
 
 const { t } = useI18n()
@@ -125,6 +131,7 @@ const {
   slots,
   total,
   bookTotal,
+  workTotal,
   loading,
   initialized: booksInitialized,
   error,
@@ -275,8 +282,10 @@ function activateQuerySelection() {
     filter: filter.value,
     q: debouncedQuery.value || undefined,
     sort: sort.value,
-    // Every matching book is acted on, linked ones included, so the count is books, not cards (G7).
-    total: bookTotal.value,
+    // The grid folds linked editions, so the selection acts on the edition each card shows (E24).
+    collapseLinked: true,
+    total: workTotal.value,
+    editionTotal: bookTotal.value,
   }
   showQuerySelectionBanner.value = false
 }
@@ -320,7 +329,9 @@ function forgetSavedFilter() {
 }
 
 const { subscribeLibrary, getProgress, isScanning } = useScanProgress()
-const { newBookIds, start: startLiveScan, stop: stopLiveScan } = useLiveScanBooks(libraryId, books)
+/** New books a scan or upload has streamed into this page; each batch makes the header recount. */
+const liveAddedCount = ref(0)
+const { newBookIds, start: startLiveScan, stop: stopLiveScan } = useLiveScanBooks(libraryId, books, liveAddedCount)
 
 watch(
   libraryId,
@@ -357,8 +368,8 @@ const {
 
 const { facets, refresh: refreshFacets } = useLibraryFacets(libraryId, filter, debouncedQuery)
 const formatFacets = computed(() => facets.value?.formats ?? [])
-const filterMatchCount = computed(() => facets.value?.total ?? null)
-const filterValueCounts = computed(() => ({ format: Object.fromEntries(formatFacets.value.map((facet) => [facet.format, facet.count])) }))
+const filterMatchCount = computed(() => facets.value?.workTotal ?? null)
+const filterValueCounts = computed(() => ({ format: Object.fromEntries(formatFacets.value.map((facet) => [facet.format, facet.workCount])) }))
 const chipFormatFacets = computed(() => formatChipFacets(formatFacets.value, selectedFormats.value))
 const showFormatFacets = computed(() => chipFormatFacets.value.length > 1 || selectedFormats.value.length > 0)
 const selectedFormatsLabel = computed(() => (selectedFormats.value.length > 0 ? selectedFormats.value.map(formatFilterValueLabel).join(', ') : null))
@@ -369,27 +380,34 @@ const canUpload = computed(() => hasPermission('library_upload'))
 const canExport = computed(() => hasPermission('library_download') && !isDemoRestrictedAccount.value)
 const hasPageMenu = computed(() => canExport.value || ((canManageLibraries.value || canUpload.value) && currentLibrary.value !== undefined))
 
-const { sizeBytes, lastScanAt } = useLibraryHeaderFacts(libraryId, canManageLibraries)
+const { sizeBytes, lastScanAt, refresh: refreshHeaderFacts } = useLibraryHeaderFacts(libraryId, canManageLibraries)
 const libraryScanning = computed(() => libraryId.value !== null && isScanning(libraryId.value))
 
-interface HeaderFact {
-  key: string
-  text: string
+function reloadAfterLibraryChange() {
+  refreshBuckets()
+  void refreshHeaderFacts()
 }
 
-const headerFacts = computed<HeaderFact[]>(() => {
-  const facts: HeaderFact[] = []
-  const libraryTotal = facets.value?.libraryTotal ?? currentLibrary.value?.bookCount ?? null
-  if (libraryTotal !== null) {
-    if (isNarrowed.value && facets.value) {
-      facts.push({
-        key: 'count',
-        text: t('components.browseHeader.facts.booksOf', { matching: formatNumber(facets.value.total), total: libraryTotal }),
-      })
-    } else {
-      facts.push({ key: 'count', text: t('components.browseHeader.facts.books', { count: libraryTotal }) })
-    }
-  }
+function recountLibrary() {
+  void refreshFacets()
+}
+
+useLibraryContentRefresh({
+  libraryId,
+  bookCount: computed(() => currentLibrary.value?.bookCount),
+  liveAdded: liveAddedCount,
+  recount: recountLibrary,
+  reload: reloadAfterLibraryChange,
+})
+
+const { bookCountFacts } = useBookCountFacts()
+const libraryCounts = computed<CountableEntity | undefined>(() =>
+  facets.value ? { bookCount: facets.value.libraryTotal, workCount: facets.value.libraryWorkTotal } : currentLibrary.value,
+)
+const narrowedCount = computed(() => (isNarrowed.value ? (facets.value?.workTotal ?? null) : null))
+
+const headerFacts = computed<BrowseHeaderFact[]>(() => {
+  const facts = bookCountFacts(libraryCounts.value, narrowedCount.value)
   if (sizeBytes.value !== null && sizeBytes.value > 0) facts.push({ key: 'size', text: formatBytes(sizeBytes.value) })
   const progress = libraryId.value !== null ? getProgress(libraryId.value) : undefined
   if (libraryScanning.value && progress && !canManageLibraries.value) {
@@ -404,8 +422,8 @@ const headerFacts = computed<HeaderFact[]>(() => {
 })
 
 const foldedCount = computed(() => {
-  const value = isNarrowed.value && facets.value ? facets.value.total : (facets.value?.libraryTotal ?? currentLibrary.value?.bookCount)
-  return value === undefined ? undefined : formatNumber(value)
+  const value = narrowedCount.value ?? (libraryCounts.value ? entityCount(libraryCounts.value) : null)
+  return value === null ? undefined : formatNumber(value)
 })
 
 const sortLabel = computed(() => (sort.value[0] ? sortFieldLabel(sort.value[0].field) : ''))
@@ -529,7 +547,9 @@ const {
   handleImportPresetBackup,
   selectedIds,
   selectedCount,
+  readOnlySelection,
   canEditSelectionMetadata,
+  canDeleteSelection,
   mergeSelection,
   mergeOpen,
   mergeBookIds,
@@ -554,6 +574,7 @@ const {
   toggleSelectionMode,
   deleteBookId,
   deletingBook,
+  deleteEditions,
   cancelDelete,
   confirmDelete,
   inFlight,
@@ -568,6 +589,7 @@ const {
   handleBulkSetField,
   handleBulkSetMetadataLock,
   handleDeleteSelected,
+  selectionOtherEditions,
   getSelectionPayload,
   addToCollectionOpen,
   bulkEditOpen,
@@ -583,6 +605,7 @@ const {
   querySelection,
   onMoveToLibrary: (bookId) => openMoveForBook(bookId),
 })
+const generation = useBookGenerationSelection(() => selectedIds.value)
 
 const {
   open: moveToLibraryOpen,
@@ -662,6 +685,7 @@ function handleBooksMerged(event: BookMergedEvent) {
 function refreshAfterLinkChange() {
   resetBooks()
   refreshBuckets()
+  void refreshFacets()
 }
 
 function linkChangeAffectsLibrary(event: BookLinksChangedEvent): boolean {
@@ -789,10 +813,7 @@ defineOptions({ name: 'HomeView' })
         :scroll-container="mainRef"
       >
         <template #facts>
-          <template v-for="(fact, index) in headerFacts" :key="fact.key">
-            <span v-if="index > 0" class="size-[3px] shrink-0 rounded-full bg-muted-foreground" aria-hidden="true" />
-            <span class="truncate" :class="fact.key === 'count' ? 'shrink-0' : ''">{{ fact.text }}</span>
-          </template>
+          <BrowseHeaderFacts :facts="headerFacts" />
         </template>
 
         <template #actions>
@@ -1022,6 +1043,7 @@ defineOptions({ name: 'HomeView' })
               :allow-move-to-library="true"
               @action="handleBookAction(book, $event)"
               @select="handleSelect(book.id, $event)"
+              @update:book="handleTableBookUpdate"
             />
           </div>
 
@@ -1056,7 +1078,7 @@ defineOptions({ name: 'HomeView' })
           <div v-if="effectiveViewMode === 'list'" ref="sentinel" class="h-8 mt-4 flex items-center justify-center">
             <span v-if="loading" class="text-xs text-muted-foreground">{{ t('common.loading') }}</span>
             <span v-else-if="!hasMorePrefix && contiguousPrefix.length > 0" class="text-xs text-muted-foreground">{{
-              t('views.bookView.allBooksLoaded', { count: formatNumber(bookTotal) })
+              t('views.bookView.allBooksLoaded', { count: formatNumber(workTotal) })
             }}</span>
           </div>
 
@@ -1095,10 +1117,10 @@ defineOptions({ name: 'HomeView' })
         class="fixed bottom-16 left-1/2 z-40 -translate-x-1/2 flex items-center gap-3 rounded-lg border border-primary/30 bg-background px-4 py-2.5 text-sm shadow-lg"
       >
         <span class="text-muted-foreground">
-          {{ t('views.library.querySelection.loadedSelected', { selected: formatNumber(selectedCount), total: formatNumber(bookTotal) }) }}
+          {{ t('views.library.querySelection.loadedSelected', { selected: formatNumber(selectedCount), total: formatNumber(workTotal) }) }}
         </span>
         <button class="font-medium text-primary underline-offset-2 hover:underline" @click="activateQuerySelection">
-          {{ t('views.library.querySelection.selectAllMatching', { total: formatNumber(bookTotal) }) }}
+          {{ t('views.library.querySelection.selectAllMatching', { total: formatNumber(workTotal) }) }}
         </button>
         <button class="text-muted-foreground hover:text-foreground" @click="dismissQuerySelectionBanner">
           <X :size="14" />
@@ -1107,7 +1129,11 @@ defineOptions({ name: 'HomeView' })
     </Transition>
 
     <SelectionActionBar
+      allow-generation
+      @open-generation="generation.open"
+      :read-only-selection="readOnlySelection"
       :metadata-editable="canEditSelectionMetadata"
+      :can-delete="canDeleteSelection"
       :visible="selectionMode"
       :count="querySelection ? querySelection.total : selectedCount"
       :in-flight="inFlight"
@@ -1119,6 +1145,7 @@ defineOptions({ name: 'HomeView' })
       :merge="mergeSelection"
       :link="linkSelection"
       :linked-selected="selectionHasLinked"
+      :other-editions="selectionOtherEditions"
       @move-to-library="openMoveForSelection"
       @merge="openMergeForSelection"
       @link="openLinkForSelection"
@@ -1136,6 +1163,8 @@ defineOptions({ name: 'HomeView' })
       @cancel-in-flight="cancelInFlight"
       @hide-in-flight="hideInFlight"
     />
+
+    <BookGenerationDialog v-if="generation.selection.value" :selection="generation.selection.value" @close="generation.close" />
 
     <MetadataExportDialog
       :open="metadataExportOpen"
@@ -1197,6 +1226,7 @@ defineOptions({ name: 'HomeView' })
       :open="deleteBookId !== null"
       :deleting="deletingBook"
       :linked="pendingDeleteLinked"
+      :editions="deleteEditions"
       @confirm="confirmDelete"
       @cancel="cancelDelete"
     />

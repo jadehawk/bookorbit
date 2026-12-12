@@ -1,4 +1,5 @@
 import type { ReadingAttemptOutcome } from "./book";
+import type { CawpileRating } from "./cawpile";
 import type { ReadingSessionSource } from "./reading-session";
 import type { ReadingSessionSourceBucket } from "./reading-session-source-bucket";
 
@@ -36,6 +37,10 @@ export type ReadingHistoryItem = {
   sources: ReadingSessionSource[];
   /** This read's stars. The latest completed read falls back to the book's rating. */
   rating: number | null;
+  /** Fractional rating when present. Fall back to rating. */
+  ratingExact?: number | null;
+  /** This read's CAWPILE scores, following `rating`'s fallback. Null when none; absent from servers without `cawpile-ratings`. */
+  cawpile?: CawpileRating | null;
   /** Highlights and journal entries made between the read's start and finish. */
   highlightCount: number;
   journalCount: number;
@@ -129,6 +134,9 @@ export type ReadingHistoryMarks = {
 
 export type ReadingHistoryRatingResponse = {
   rating: number | null;
+  ratingExact?: number | null;
   /** True when the read is its book's latest completed read, so the book's rating changed too. */
   bookRatingChanged: boolean;
+  /** The read's CAWPILE scores after the write; null when none, absent from servers without `cawpile-ratings`. */
+  cawpile?: CawpileRating | null;
 };

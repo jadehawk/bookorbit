@@ -8,12 +8,13 @@ import type { CommunityRatingProviderKey } from "./metadata-fetch";
  * - `fileAvailability` - derived from `books.status` ('present' | 'missing')
  * - `communityRating` - from `book_community_ratings.rating` (optionally provider-specific)
  * - `communityRatingCount` - from `book_community_ratings.rating_count` (optionally provider-specific)
- * - `readProgress` - aggregated from `reading_progress.percentage` (per-user, per-book-file)
+ * - `readProgress` - per-user file progress, with audiobook playback progress also considered for audio-only books
  * - `readStatus` - stored in `user_book_status.status` (per-user)
  * - `startedAt` - from `user_book_status.started_at` (per-user)
  * - `finishedAt` - from `user_book_status.finished_at` (per-user)
  * - `author` - resolved via `book_authors` join to `authors.name`
  * - `authorGender` - resolved via `book_authors` join to `authors.gender`
+ * - `narrator` - resolved via `book_narrators` join to `narrators.name`, matched like `author`
  * - `genre` - resolved via `book_genres` join to `genres.name`
  * - `tag` - resolved via `book_tags` join to `tags.name`
  * - `collection` - resolved via `collection_books` join to `collections.name`
@@ -26,7 +27,11 @@ import type { CommunityRatingProviderKey } from "./metadata-fetch";
  * - `cover` - either cover slot filled (`book_metadata.cover_source` is the summary of both)
  * - `audioCover` - books whose cover media include audio, by whether their audio cover slot is filled
  * - `lockStatus` - derived from `book_metadata.locked_fields` (non-empty array = locked)
- * - `seriesStatus` - computed per-user: "up next in series" (next unstarted book whose earlier series entries are all finished)
+ * - `seriesStatus` - `isUpNext` is computed per-user: "up next in series" (next unstarted book whose earlier series entries are all finished);
+ *   `hasGaps` matches books in a series the Series page lists under Gaps, judged over the books the query can see
+ * - `cawpileScore`, `cawpileKind`, `cawpileC` ... `cawpileE` (`CAWPILE_RULE_FIELDS`) - the requesting reader's book-level
+ *   CAWPILE rating in `user_book_ratings` (per-user): the score as `cawpile_score_tenths`, the kind as `cawpile_variant`, and
+ *   one slot's score each, matching both kinds; a book without a rating is empty and matches no comparison
  *
  * User-defined custom metadata fields are filterable too, as `CustomRuleField`.
  */
@@ -38,9 +43,12 @@ export type StaticRuleField =
   | "seriesIndex"
   | "publishedDate"
   | "publishedYear"
+  | "originalPublishedYear"
   | "pageCount"
   | "author"
   | "authorGender"
+  | "narrator"
+  | "storyArc"
   | "genre"
   | "tag"
   | "collection"
@@ -53,6 +61,15 @@ export type StaticRuleField =
   | "finishedAt"
   | "fileAvailability"
   | "rating"
+  | "cawpileScore"
+  | "cawpileKind"
+  | "cawpileC"
+  | "cawpileA"
+  | "cawpileW"
+  | "cawpileP"
+  | "cawpileI"
+  | "cawpileL"
+  | "cawpileE"
   | "communityRating"
   | "communityRatingCount"
   | "readProgress"
@@ -107,6 +124,7 @@ export type RuleOperator =
   | "isLocked"
   | "isUnlocked"
   | "isUpNext"
+  | "hasGaps"
   | "isTrue"
   | "isFalse";
 
@@ -117,6 +135,8 @@ export const FIELD_OPERATORS: Record<StaticRuleField, RuleOperator[]> = {
   series: ["contains", "notContains", "eq", "notEq", "includesAny", "excludesAll", "isEmpty", "isNotEmpty"],
   author: ["includesAny", "includesAll", "excludesAll", "isEmpty", "isNotEmpty"],
   authorGender: ["includesAny", "excludesAll", "isEmpty", "isNotEmpty"],
+  narrator: ["includesAny", "includesAll", "excludesAll", "isEmpty", "isNotEmpty"],
+  storyArc: ["includesAny", "includesAll", "excludesAll", "isEmpty", "isNotEmpty"],
   genre: ["includesAny", "includesAll", "excludesAll", "isEmpty", "isNotEmpty"],
   tag: ["includesAny", "includesAll", "excludesAll", "isEmpty", "isNotEmpty"],
   collection: ["includesAny", "excludesAll", "isEmpty", "isNotEmpty"],
@@ -126,6 +146,7 @@ export const FIELD_OPERATORS: Record<StaticRuleField, RuleOperator[]> = {
   fileSize: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
   publishedDate: ["before", "after", "between", "withinLast", "moreThanAgo", "isEmpty", "isNotEmpty"],
   publishedYear: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
+  originalPublishedYear: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
   seriesIndex: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
   pageCount: ["gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
   addedAt: ["before", "after", "between", "withinLast", "moreThanAgo"],
@@ -133,6 +154,15 @@ export const FIELD_OPERATORS: Record<StaticRuleField, RuleOperator[]> = {
   finishedAt: ["before", "after", "between", "withinLast", "moreThanAgo", "isEmpty", "isNotEmpty"],
   fileAvailability: ["isMissing", "isPresent"],
   rating: ["eq", "gt", "gte", "lt", "lte", "isEmpty", "isNotEmpty"],
+  cawpileScore: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
+  cawpileKind: ["eq", "notEq"],
+  cawpileC: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
+  cawpileA: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
+  cawpileW: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
+  cawpileP: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
+  cawpileI: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
+  cawpileL: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
+  cawpileE: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
   communityRating: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
   communityRatingCount: ["eq", "notEq", "gt", "gte", "lt", "lte", "between", "isEmpty", "isNotEmpty"],
   readProgress: ["isUnread", "isInProgress", "isFinished"],
@@ -143,7 +173,7 @@ export const FIELD_OPERATORS: Record<StaticRuleField, RuleOperator[]> = {
   cover: ["isMissing", "isPresent"],
   audioCover: ["isMissing", "isPresent"],
   lockStatus: ["isLocked", "isUnlocked"],
-  seriesStatus: ["isUpNext"],
+  seriesStatus: ["isUpNext", "hasGaps"],
 };
 
 export const RULE_FIELDS = Object.keys(FIELD_OPERATORS) as StaticRuleField[];
@@ -199,6 +229,7 @@ export const RULE_OPERATORS: RuleOperator[] = [
   "isLocked",
   "isUnlocked",
   "isUpNext",
+  "hasGaps",
   "isTrue",
   "isFalse",
 ];
@@ -252,6 +283,8 @@ export type GroupRule = {
  * - `startedAt` - from `user_book_status.started_at` (per-user, correlated subquery)
  * - `finishedAt` - from `user_book_status.finished_at` (per-user, correlated subquery)
  * - `rating` - from `user_book_ratings.rating` (per-user, correlated subquery)
+ * - `cawpileScore` - from `user_book_ratings.cawpile_score_tenths` (per-user, correlated subquery)
+ * - `cawpileC` ... `cawpileE` - one slot's score, `user_book_ratings.cawpile_c` ... `cawpile_e` (per-user, correlated subquery)
  * - `format` - from `book_files.format` for the primary file (correlated subquery)
  * - `publishedDate` - uses full dates when available and falls back to published year
  * - `random` - pseudorandom, seeded by `BookQuery.randomSeed` so one browsing session
@@ -272,8 +305,17 @@ export type StaticSortField =
   | "updatedAt"
   | "publishedDate"
   | "publishedYear"
+  | "originalPublishedYear"
   | "pageCount"
   | "rating"
+  | "cawpileScore"
+  | "cawpileC"
+  | "cawpileA"
+  | "cawpileW"
+  | "cawpileP"
+  | "cawpileI"
+  | "cawpileL"
+  | "cawpileE"
   | "publisher"
   | "fileSize"
   | "readProgress"
@@ -311,8 +353,17 @@ export const SORT_FIELDS: StaticSortField[] = [
   "updatedAt",
   "publishedDate",
   "publishedYear",
+  "originalPublishedYear",
   "pageCount",
   "rating",
+  "cawpileScore",
+  "cawpileC",
+  "cawpileA",
+  "cawpileW",
+  "cawpileP",
+  "cawpileI",
+  "cawpileL",
+  "cawpileE",
   "publisher",
   "fileSize",
   "readProgress",

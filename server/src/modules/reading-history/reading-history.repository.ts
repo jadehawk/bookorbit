@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { type SQL, and, sql } from 'drizzle-orm';
+import { type SQL, and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type {
   ContentFilterRules,
@@ -16,7 +16,10 @@ import type {
 import { READING_HISTORY_UNDATED_MONTH } from '@bookorbit/types';
 
 import { buildContentFilterClauses } from '../../common/utils/content-filter-sql.utils';
+import { cawpileColumns, cawpileFromJson, cawpileJsonSql, type CawpileInput } from '../../common/utils/cawpile.utils';
+import { ratingColumns } from '../../common/utils/rating.utils';
 import { DB } from '../../db';
+import { workKeySql } from '../../db/book-work-key';
 import * as schema from '../../db/schema';
 import {
   annotations,
@@ -72,10 +75,11 @@ function escapeLike(value: string): string {
 /**
  * Finished reads (completed, skimmed or abandoned attempts) and the numbers built on them.
  *
- * Every query numbers a reader's finishes per book first: `read_number` says which finish of the
- * book a read was, ordered the way the apps order attempts (by the day it began, else ended, with
- * undated reads first), and `latest_completed` marks the book's most recent finish, the one the
- * book's own rating belongs to. A read whose book was deleted is its own book.
+ * Every query numbers a reader's finishes per work first, linked editions being one work:
+ * `read_number` says which finish of the work a read was, ordered the way the apps order attempts
+ * (by the day it began, else ended, with undated reads first), so finishing a second edition is a
+ * re-read. `latest_completed` stays per book: it marks the book's most recent finish, the one the
+ * book's own rating belongs to. A read whose book was deleted is its own work.
  */
 @Injectable()
 export class ReadingHistoryRepository {
@@ -83,18 +87,22 @@ export class ReadingHistoryRepository {
 
   private numbered(userId: number): SQL {
     return sql`numbered as (
-      select ra.id,
+      select ra.id, ra.work_key,
         case when ra.outcome = 'completed' then row_number() over (
-          partition by coalesce(ra.book_id, -ra.id), ra.outcome = 'completed'
+          partition by ra.work_key, ra.outcome = 'completed'
           order by coalesce(ra.started_on, ra.ended_on) nulls first, ra.id
         ) end as read_number,
-        count(*) filter (where ra.outcome = 'completed') over (partition by coalesce(ra.book_id, -ra.id)) as completed_reads,
+        count(*) filter (where ra.outcome = 'completed') over (partition by ra.work_key) as completed_reads,
         ra.outcome = 'completed' and row_number() over (
           partition by coalesce(ra.book_id, -ra.id), ra.outcome = 'completed'
           order by ra.ended_on desc nulls last, ra.id desc
         ) = 1 as latest_completed
-      from ${readingAttempts} ra
-      where ra.user_id = ${userId} and ra.outcome is not null and ra.deleted_at is null
+      from (
+        select ra.id, ra.book_id, ra.outcome, ra.started_on, ra.ended_on,
+          coalesce(${workKeySql(sql`ra.book_id`)}, 'r' || ra.id) as work_key
+        from ${readingAttempts} ra
+        where ra.user_id = ${userId} and ra.outcome is not null and ra.deleted_at is null
+      ) ra
     )`;
   }
 
@@ -111,6 +119,21 @@ export class ReadingHistoryRepository {
     return sql`coalesce(${readingAttempts.rating}, case when numbered.latest_completed then (
       select ${userBookRatings.rating} from ${userBookRatings}
       where ${userBookRatings.userId} = ${userId} and ${userBookRatings.bookId} = ${readingAttempts.bookId}
+    ) end)`;
+  }
+
+  private exactRating(userId: number): SQL {
+    return sql`coalesce(${readingAttempts.ratingExact}, case when numbered.latest_completed and ${readingAttempts.rating} is null then (
+      select ${userBookRatings.ratingExact} from ${userBookRatings}
+      where ${userBookRatings.userId} = ${userId} and ${userBookRatings.bookId} = ${readingAttempts.bookId}
+    ) end)`;
+  }
+
+  /** CAWPILE follows `rating()`: the read's own, else the book's on the latest completed read with no stars of its own. */
+  private cawpile(userId: number): SQL {
+    return sql`coalesce(${cawpileJsonSql('reading_attempts')}, case when numbered.latest_completed and ${readingAttempts.rating} is null then (
+      select ${cawpileJsonSql('ubr')} from ${userBookRatings} ubr
+      where ubr.user_id = ${userId} and ubr.book_id = ${readingAttempts.bookId}
     ) end)`;
   }
 
@@ -209,6 +232,8 @@ export class ReadingHistoryRepository {
         st.sources,
         st.max_progress,
         ${this.rating(scope.userId)} as rating,
+        ${this.exactRating(scope.userId)} as rating_exact,
+        ${this.cawpile(scope.userId)} as cawpile,
         case when ${readingAttempts.bookId} is null or ${readingAttempts.endedOn} is null then 0 else (
           select count(*) from ${annotations}
           where ${annotations.userId} = ${scope.userId} and ${annotations.bookId} = ${readingAttempts.bookId}
@@ -257,6 +282,8 @@ export class ReadingHistoryRepository {
       seconds: num(row.seconds),
       sources: parsePgArray(row.sources) as ReadingSessionSource[],
       rating: numOrNull(row.rating),
+      ratingExact: numOrNull(row.rating_exact),
+      cawpile: cawpileFromJson(row.cawpile),
       highlightCount: num(row.highlight_count),
       journalCount: num(row.journal_count),
       removedAt: row.book_id == null ? iso(row.removed_at) : null,
@@ -306,15 +333,15 @@ export class ReadingHistoryRepository {
     return [...dated, ...rows.filter((row) => row.month === READING_HISTORY_UNDATED_MONTH)];
   }
 
-  /** Completed-read totals for a period: reads, distinct books, rereads, pages, ratings. */
+  /** Completed-read totals for a period: reads, distinct works, rereads, pages, ratings. */
   async totals(scope: ReadingHistoryScope, period: ReadingHistoryPeriod) {
     const result = await this.db.execute(sql`
       with ${this.numbered(scope.userId)}
       select count(*) filter (where ${readingAttempts.outcome} = 'completed')::int as reads,
-        count(distinct coalesce(${readingAttempts.bookId}, -${readingAttempts.id})) filter (where ${readingAttempts.outcome} = 'completed')::int as books,
+        count(distinct numbered.work_key) filter (where ${readingAttempts.outcome} = 'completed')::int as books,
         count(*) filter (where numbered.read_number > 1)::int as rereads,
         coalesce(sum(${this.pages}) filter (where ${readingAttempts.outcome} = 'completed'), 0)::int as pages,
-        avg(${this.rating(scope.userId)}) filter (where ${readingAttempts.outcome} = 'completed')::float as average_rating,
+        avg(coalesce(${this.exactRating(scope.userId)}, ${this.rating(scope.userId)})) filter (where ${readingAttempts.outcome} = 'completed')::float as average_rating,
         count(${this.rating(scope.userId)}) filter (where ${readingAttempts.outcome} = 'completed')::int as rated,
         count(*) filter (where ${readingAttempts.outcome} = 'skimmed')::int as skimmed,
         count(*) filter (where ${readingAttempts.outcome} = 'abandoned')::int as abandoned
@@ -451,9 +478,9 @@ export class ReadingHistoryRepository {
       this.record(
         scope,
         period,
-        sql`count(*) over (partition by coalesce(${readingAttempts.bookId}, -${readingAttempts.id}))`,
+        sql`count(*) over (partition by numbered.work_key)`,
         undefined,
-        sql`count(*) over (partition by coalesce(${readingAttempts.bookId}, -${readingAttempts.id})) desc, ${readingAttempts.endedOn} desc nulls last, ${readingAttempts.id} desc`,
+        sql`count(*) over (partition by numbered.work_key) desc, ${readingAttempts.endedOn} desc nulls last, ${readingAttempts.id} desc`,
       ),
     ]);
     return { longestBook, longestRead, fastest, mostReread: mostReread && mostReread.value > 1 ? mostReread : null };
@@ -522,7 +549,8 @@ export class ReadingHistoryRepository {
     const result = await this.db.execute(sql`
       with ${this.numbered(userId)}
       select ${readingAttempts.id} as id, ${readingAttempts.bookId} as book_id, ${readingAttempts.startedOn}::text as started_on,
-        ${readingAttempts.endedOn}::text as ended_on, numbered.latest_completed
+        ${readingAttempts.endedOn}::text as ended_on, numbered.latest_completed,
+        ${readingAttempts.rating} as rating, ${readingAttempts.ratingExact} as rating_exact, ${cawpileJsonSql('reading_attempts')} as cawpile
       from ${readingAttempts} join numbered on numbered.id = ${readingAttempts.id}
       where ${readingAttempts.id} = ${attemptId} and ${readingAttempts.userId} = ${userId}
     `);
@@ -534,13 +562,45 @@ export class ReadingHistoryRepository {
       startedOn: day(row.started_on),
       endedOn: day(row.ended_on),
       latestCompleted: row.latest_completed === true,
+      rating: numOrNull(row.rating),
+      ratingExact: numOrNull(row.rating_exact),
+      cawpile: cawpileFromJson(row.cawpile),
     };
   }
 
-  async setReadRating(userId: number, attemptId: number, rating: number | null): Promise<void> {
-    await this.db.execute(
-      sql`update ${readingAttempts} set rating = ${rating} where ${readingAttempts.id} = ${attemptId} and ${readingAttempts.userId} = ${userId}`,
-    );
+  /** Keeps `updatedAt`. A CAWPILE rating is stored beside the stars it set; without one, the scores already there stay. */
+  async setReadRating(userId: number, attemptId: number, rating: number | null, cawpile?: CawpileInput): Promise<void> {
+    await this.db
+      .update(readingAttempts)
+      .set({ ...ratingColumns(rating), ...(cawpile ? cawpileColumns(cawpile) : {}), updatedAt: readingAttempts.updatedAt })
+      .where(and(eq(readingAttempts.id, attemptId), eq(readingAttempts.userId, userId)));
+  }
+
+  /** Removes a read's CAWPILE scores and keeps its stars and `updatedAt`. */
+  async clearReadCawpile(userId: number, attemptId: number): Promise<void> {
+    await this.db
+      .update(readingAttempts)
+      .set({ ...cawpileColumns(null), updatedAt: readingAttempts.updatedAt })
+      .where(and(eq(readingAttempts.id, attemptId), eq(readingAttempts.userId, userId)));
+  }
+
+  async softDeleteRemovedBookRead(userId: number, attemptId: number, libraryIds: number[] | null): Promise<boolean> {
+    const now = new Date();
+    const rows = await this.db
+      .update(readingAttempts)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(
+        and(
+          eq(readingAttempts.id, attemptId),
+          eq(readingAttempts.userId, userId),
+          isNull(readingAttempts.bookId),
+          isNotNull(readingAttempts.outcome),
+          isNull(readingAttempts.deletedAt),
+          libraryIds === null ? undefined : inArray(readingAttempts.bookLibraryIdSnapshot, libraryIds),
+        ),
+      )
+      .returning({ id: readingAttempts.id });
+    return rows.length > 0;
   }
 
   /** The first few highlights and journal entries made during a read, and how many in all. */

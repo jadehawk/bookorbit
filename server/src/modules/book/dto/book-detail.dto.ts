@@ -5,6 +5,7 @@ import type {
   BookSeriesMembership,
   BookMetadataLockField,
   BookCommunityRating,
+  CawpileRating,
   CustomMetadataBookValue,
   LinkedBookSummary,
   ComicMetadataFields,
@@ -57,6 +58,8 @@ export class BookDetailDto {
   publisher: string | null;
   publishedDate: string | null;
   publishedYear: number | null;
+  editionName: string | null;
+  originalPublishedYear: number | null;
   language: string | null;
   pageCount: number | null;
   seriesId: number | null;
@@ -64,6 +67,8 @@ export class BookDetailDto {
   seriesIndex: string | null;
   seriesMemberships: BookSeriesMembership[];
   rating: number | null;
+  /** The caller's CAWPILE scores beside `rating`; null when none. */
+  cawpile?: CawpileRating | null;
   personalNote: string | null;
   personalNoteUpdatedAt: Date | null;
   communityRatings: BookCommunityRating[];
@@ -93,8 +98,10 @@ export class BookDetailDto {
   customMetadata: CustomMetadataBookValue[];
   lockedFields: BookMetadataLockField[];
   collections: { id: number; name: string }[];
+  libraryReadOnly?: boolean;
   fileWriteStatus: BookFileWriteStatus;
   linkedBooks: LinkedBookSummary[];
   linkGroupId: number | null;
   linkIsLead: boolean;
+  linkSelf: LinkedBookSummary | null;
 }

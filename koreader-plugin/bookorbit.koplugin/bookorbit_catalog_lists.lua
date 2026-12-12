@@ -17,7 +17,7 @@ local UIManager = require("ui/uimanager")
 local datetime = require("datetime")
 local logger = require("logger")
 local T = require("ffi/util").template
-local _ = require("gettext")
+local _ = require("bookorbit_gettext")
 
 local BoardData = require("bookorbit_board_data")
 local BoardMetrics = require("bookorbit_board_metrics")
@@ -27,6 +27,7 @@ local ListCache = require("bookorbit_list_cache")
 local ListData = require("bookorbit_list_data")
 local ListPages = require("bookorbit_list_pages")
 local ListView = require("bookorbit_list_view")
+local OnDeviceOffline = require("bookorbit_on_device_offline")
 
 local Screen = Device.screen
 local cloneParams = CatalogUtil.cloneParams
@@ -173,6 +174,44 @@ function CatalogLists:listSavedPage(query, err)
     return ok and saved or nil
 end
 
+local function fileProps(path)
+    local ok, props = pcall(function()
+        local DocSettings = require("docsettings")
+        if not DocSettings:hasSidecarFile(path) then return nil end
+        return DocSettings:open(path):readSetting("doc_props")
+    end)
+    return ok and props or nil
+end
+
+-- The On device page for query (its ids, page or offset) built on this device:
+-- each book from the newest saved page that holds it, otherwise from its file.
+-- Sized for the offline band, which takes the toolbar's place.
+function CatalogLists:listOnDeviceOfflineBody(query)
+    local paths, want = {}, {}
+    for _i, id in ipairs(OnDeviceOffline.parseIds(query.ids)) do
+        local path = self:onDeviceBookPath({ id = id })
+        if path then
+            paths[id] = path
+            want[id] = true
+        end
+    end
+    local ok, saved = pcall(ListCache.books, cacheAccount(self), want)
+    if not ok then
+        logger.warn("BookOrbit: reading saved list pages failed", saved)
+        saved = {}
+    end
+    local entries = {}
+    for id, path in pairs(paths) do
+        table.insert(entries, saved[id] or OnDeviceOffline.fileEntry(id, path, fileProps(path)))
+    end
+    local kind = self:listKind({ kind = "books", params = query })
+    local size = math.min(100, self:listCapacity(kind, self:listView(kind), query, { offline = true }))
+    local body = OnDeviceOffline.body(entries, query, size)
+    -- The letter rail is drawn only for a server whose lists page by letter.
+    if not self:listsSupported() then body.buckets = nil end
+    return body
+end
+
 -- A series is drawn as one local list, while the API deliberately caps each
 -- response. Keep requesting bounded server pages before the local paginator
 -- takes over.
@@ -245,6 +284,29 @@ function CatalogLists:listBookPageSize(params)
 end
 
 -- --------------------------------------------------------------- loading
+-- The sort a book list opens in when its caller names none: the one the user
+-- last picked, else Title A-Z. It has its own setting, because the shipped
+-- catalog_sort default is stored in every profile and cannot tell a pick from
+-- an untouched list.
+function CatalogLists:listDefaultSort()
+    local saved = self.settings.catalog_book_sort
+    if type(saved) == "table" then
+        for _i, sort in ipairs(CatalogUtil.SORTS) do
+            if sort.id == saved.sort then
+                return sort.id, (saved.order == "asc" or saved.order == "desc") and saved.order or nil
+            end
+        end
+    end
+    return "title", nil
+end
+
+-- Only a plain book list sets the preference: Continue reading, a series and
+-- an author's books keep their own order.
+function CatalogLists:listRememberSort(sort, order)
+    if self:listKind() ~= "books" then return end
+    self:persistSetting("catalog_book_sort", { sort = sort, order = order })
+end
+
 -- Book lists: extra request fields for newer servers.
 function CatalogLists:listDecorateBookQuery(query)
     -- Read now rather than when the filter was chosen, so a book downloaded
@@ -375,7 +437,7 @@ function CatalogLists:listReload(opts)
         else
             params.page = opts.page or 1
         end
-        self:loadBooks(params, context.title or _("Books"), false)
+        self:loadBooks(params, context.title or _("Books"), false, { connect = opts.connect })
     elseif kind == "authors" or kind == "series" then
         local page = opts.page or 1
         local offset
@@ -617,7 +679,9 @@ function CatalogLists:listApplySheet()
     local kind = self:listKind(context)
     if kind == "books" or kind == "reading" then
         local params = cloneParams(context.params or {})
-        local changed_sort = params.sort ~= s.sort
+        local order = s.order or CatalogUtil.NATURAL_ORDER[s.sort] or "asc"
+        local was_order = params.order or CatalogUtil.NATURAL_ORDER[params.sort] or "asc"
+        local changed_sort = params.sort ~= s.sort or was_order ~= order
         params.sort = s.sort
         params.order = s.order ~= (CatalogUtil.NATURAL_ORDER[s.sort] or "asc") and s.order or nil
         params.readStatus = s.readStatus or nil
@@ -639,10 +703,7 @@ function CatalogLists:listApplySheet()
         elseif s.device ~= "on" and context.on_device_filter then
             params.ids = nil
         end
-        if changed_sort then
-            self.default_sort = s.sort
-            self:persistSetting("catalog_sort", s.sort)
-        end
+        if changed_sort then self:listRememberSort(s.sort, order) end
         params.on_device_filter = s.device == "on" or nil
         params.not_on_device_filter = s.device == "off" or nil
         params.excludeIds = nil
@@ -748,7 +809,7 @@ function CatalogLists:listSortSheetModel(sheet)
         end
         return {
             title = _("Sort and filter"),
-            sorts = { labels = { _("Title"), _("Author"), _("Series"), _("Added"), _("Read") }, selected = sort_index },
+            sorts = { labels = { _("Title"), _("Author"), _.pgettext("Book field", "Series"), _("Added"), _("Read") }, selected = sort_index },
             order = { labels = order_labels, selected = (s.order or natural) == first_order and 1 or 2 },
             shows = { labels = { _("All"), _("Unread"), _("Reading"), _("Finished") }, selected = show_index },
             rows = {
@@ -762,7 +823,7 @@ function CatalogLists:listSortSheetModel(sheet)
     end
     local by_books = s.sort == "books"
     local name_index = (s.sort == "name_desc") and 2 or 1
-    local shows = kind == "authors" and { _("Everyone"), _("Reading now"), _("Read") } or { _("All series"), _("In progress"), _("Finished") }
+    local shows = kind == "authors" and { _("Everyone"), _("Reading now"), _.pgettext("Authors filter", "Read") } or { _("All series"), _("In progress"), _.pgettext("Series filter", "Finished") }
     local show_index = s.filter == "reading" and 2 or s.filter == "finished" and 3 or 1
     return {
         title = _("Sort and filter"),
@@ -901,7 +962,7 @@ function CatalogLists:listRun(action, region, hold)
         if context.kind == "search" then list = { books = context.books, label = _("Search") } end
         return self:loadBookDetail(action.book.id, list and { list = list } or nil)
     elseif kind == "reconnect" then
-        return self:listReload({ page = context.page })
+        return self:listReload({ page = context.page, connect = true })
     elseif (kind == "open-author" or kind == "open-series" or kind == "open-shelf") and context.dashboard_source_index then
         -- Picking for a Home shelf: the row is the pick.
         local e = action.entry or action.shelf
@@ -1153,7 +1214,7 @@ function CatalogLists:listSortLabel(params)
     if CatalogUtil.SORT_KIND[sort] == "alpha" and order == "desc" then
         label = sort == "title" and _("Title Z–A") or sort == "author" and _("Author Z–A") or sort == "series" and _("Reverse series order") or label
     elseif CatalogUtil.SORT_KIND[sort] == "time" and order == "asc" then
-        label = sort == "published" and _("Publication date (oldest)") or label .. " " .. _("(oldest)")
+        label = sort == "published" and _("Publication date (oldest)") or T(_("%1 (oldest)"), label)
     elseif sort == "published" then
         label = _("Publication date (newest)")
     end
@@ -1193,8 +1254,8 @@ function CatalogLists:listToolbar(kind, context)
     local sort_label = sort == "books" and _("Most books") or sort == "name_desc" and _("Name Z–A") or _("Name A–Z")
     local filter = context.filter
     local show_label
-    if kind == "authors" then show_label = filter == "reading" and _("Reading now") or filter == "finished" and _("Read") or _("Everyone")
-    else show_label = filter == "reading" and _("In progress") or filter == "finished" and _("Finished") or _("All series") end
+    if kind == "authors" then show_label = filter == "reading" and _("Reading now") or filter == "finished" and _.pgettext("Authors filter", "Read") or _("Everyone")
+    else show_label = filter == "reading" and _("In progress") or filter == "finished" and _.pgettext("Series filter", "Finished") or _("All series") end
     return {
         { icon = "arrow-up-down", label = sort_label, action = { kind = "sort-sheet", focus = "sort" }, key = "tb-sort" },
         { icon = "list-filter", label = show_label, on = filter ~= nil, action = { kind = "sort-sheet", focus = "show" }, key = "tb-show" },
@@ -1206,7 +1267,7 @@ function CatalogLists:listHeader(kind, context)
     local clock = datetime.secondsToHour(os.time(), G_reader_settings:isTrue("twelve_hour_clock"))
     if self:isBulkSelectionActive() then
         local n = self.bulk_select_all and (context.total or 0) or self:bulkSelectedCount()
-        return { title = T(_("%1 selected"), n), sub = self:listView(kind) == "grid" and _("Tap covers to add or remove") or _("Tap books to add or remove"), select = true, clock = clock }
+        return { title = T(_.ngettext("1 selected", "%1 selected", n), n), sub = self:listView(kind) == "grid" and _("Tap covers to add or remove") or _("Tap books to add or remove"), select = true, clock = clock }
     end
     if kind == "books" or kind == "reading" then
         local total = context.total or 0
@@ -1219,8 +1280,8 @@ function CatalogLists:listHeader(kind, context)
     if kind == "authors" or kind == "series" then
         local sort = context.sort or "name"
         local order = sort == "books" and _("most books first") or sort == "name_desc" and _("Z–A") or _("A–Z")
-        local count = context.total and (kind == "authors" and ListData.plural(context.total, _("%1 author"), _("%1 authors"))
-            or ListData.plural(context.total, _("%1 series"), _("%1 series")))
+        local count = context.total and T(kind == "authors" and _.ngettext("%1 author", "%1 authors", context.total)
+            or _.ngettext("1 series", "%1 series", context.total), context.total)
         if context.dashboard_source_index then
             return { title = kind == "authors" and _("Pick an author") or _("Pick a series"), sub = _("Their books become a shelf on Home"), clock = clock }
         end
@@ -1244,10 +1305,11 @@ function CatalogLists:listHeader(kind, context)
     end
     if kind == "shelves" then
         local s = context.shelves or {}
+        local libraries, collections, scopes = #(s.libraries or {}), #(s.collections or {}), #(s["smart-scopes"] or {})
         local parts = {
-            ListData.plural(#(s.libraries or {}), _("%1 library"), _("%1 libraries")),
-            ListData.plural(#(s.collections or {}), _("%1 collection"), _("%1 collections")),
-            ListData.plural(#(s["smart-scopes"] or {}), _("%1 scope"), _("%1 scopes")),
+            T(_.ngettext("%1 library", "%1 libraries", libraries), libraries),
+            T(_.ngettext("%1 collection", "%1 collections", collections), collections),
+            T(_.ngettext("%1 scope", "%1 scopes", scopes), scopes),
         }
         if context.dashboard_source_index then
             return { title = _("Pick a shelf"), sub = _("Its books become a shelf on Home"), clock = clock }

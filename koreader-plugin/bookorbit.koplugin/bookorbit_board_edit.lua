@@ -12,7 +12,7 @@ height before it is kept, so a page can never hold more than fits.
 ]]
 
 local T = require("ffi/util").template
-local _ = require("gettext")
+local _ = require("bookorbit_gettext")
 
 local BoardLayout = require("bookorbit_board_layout")
 local BoardMetrics = require("bookorbit_board_metrics")
@@ -83,8 +83,8 @@ BoardEdit.LIBRARY = {
 }
 
 BoardEdit.TABS = {
-    { id = "new", label = function() return _("New") end },
-    { id = "reading", label = function() return _("Reading") end },
+    { id = "new", label = function() return _.pgettext("Widget category", "New") end },
+    { id = "reading", label = function() return _.pgettext("Widget category", "Reading") end },
     { id = "stats", label = function() return _("Stats") end },
     { id = "library", label = function() return _("Library") end },
     { id = "device", label = function() return _("Device") end },
@@ -349,6 +349,9 @@ function BoardEdit:boardAddPickedShelf(source)
     local items = edit.pages[self:boardPage()].items
     local params = {}
     for k, v in pairs(source.params or {}) do params[k] = v end
+    -- A shelf keeps its own sort rather than following the list preference, so
+    -- its books do not reorder when the preference changes.
+    params.sort = params.sort or "title"
     table.insert(items, { type = "shelf", cw = g.cols, rh = 2, chrome = "line",
         props = { source = source.type, params = params, title = source.sourceName } })
     if not self:boardPageFits(g, items) then

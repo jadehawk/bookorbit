@@ -13,16 +13,18 @@ import { dirname, join } from 'path';
 import { pipeline } from 'stream/promises';
 
 import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { Logger } from '@nestjs/common';
 
 import type { BookMergeJob, BookMergeJobEvent, BookMergePreviewResponse } from '@bookorbit/types';
 import { BOOK_LINK_MAX_MEMBERS, Permission } from '@bookorbit/types';
 
+import { sanitizeLogValue } from '../src/common/utils/log-sanitize.utils';
 import * as schema from '../src/db/schema';
 import { BookConsolidationService } from '../src/modules/book-consolidation/book-consolidation.service';
 import { BookMergeRecoveryService } from '../src/modules/book-merge/book-merge-recovery.service';
 import { ScanGateway } from '../src/modules/scanner/scan.gateway';
 import { UserStatisticsService } from '../src/modules/user-statistics/user-statistics.service';
-import { createEpubFixture, createPdfFixture, writeFixtureFile } from './e2e/metadata-write/metadata-write-fixture-builder';
+import { createEpubFixture, createM4bFixture, createPdfFixture, writeFixtureFile } from './e2e/metadata-write/metadata-write-fixture-builder';
 import {
   authHeader,
   closeMetadataWriteE2EContext,
@@ -35,6 +37,7 @@ import {
   waitForCondition,
   type CreatedLibrary,
   type MetadataWriteE2EContext,
+  type TestUserSession,
 } from './e2e/metadata-write/metadata-write-harness';
 
 const SCENARIO_TIMEOUT_MS = 120_000;
@@ -112,6 +115,55 @@ describe('Book merge (e2e)', () => {
   }
 
   it(
+    'keeps the audiobook, sidecar, and reader progress together after the merge rescan',
+    async () => {
+      const library = await createLibraryWithFolder(ctx, { name: `merge-sidecar-${randomUUID()}`, mode: 'book_per_folder' });
+      const audioPath = join('Dune', 'Dune.m4b');
+      const cuePath = join('Dune', 'Dune.cue');
+      const epubPath = join('Dune Ebook', 'Dune.epub');
+      await createM4bFixture(library.folderPath, audioPath, { title: 'Dune', durationSeconds: 5 });
+      await writeFixtureFile(library.folderPath, cuePath, 'FILE "Dune.m4b" MP4\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n');
+      await createEpubFixture(library.folderPath, epubPath, { title: 'Dune ebook' });
+      await triggerAndWaitForLibraryScan(ctx, library.libraryId);
+
+      const audio = await locateBookFileByRelPath(ctx, library.libraryId, audioPath);
+      const ebook = await locateBookFileByRelPath(ctx, library.libraryId, epubPath);
+      const progress = { userId: await adminUserId(), bookId: audio.bookId, currentFileId: audio.bookFileId, positionSeconds: 2, percentage: 0.4 };
+      await ctx.db.insert(schema.audiobookProgress).values(progress);
+      const lockedTitle = 'Locked Dune title';
+      await ctx.db
+        .update(schema.bookMetadata)
+        .set({ title: lockedTitle, lockedFields: ['title'] })
+        .where(eq(schema.bookMetadata.bookId, audio.bookId));
+
+      const log = vi.spyOn(Logger.prototype, 'log');
+      const folderPath = dirname(audio.absolutePath);
+      try {
+        const { job } = await previewAndMerge(ctx.adminToken, { targetBookId: audio.bookId, sourceBookIds: [ebook.bookId] });
+        expect(job.status).toBe('done');
+        const completed = `[scanner.targeted_directory_scan] [end] libraryId=${library.libraryId} path="${sanitizeLogValue(folderPath)}"`;
+        await vi.waitFor(() => expect(log.mock.calls).toContainEqual([expect.stringContaining(completed)]), { timeout: 20_000 });
+      } finally {
+        log.mockRestore();
+      }
+
+      const books = await ctx.db.select().from(schema.books).where(eq(schema.books.libraryId, library.libraryId));
+      expect(books).toMatchObject([{ id: audio.bookId, folderPath, status: 'present' }]);
+      const files = await ctx.db.select().from(schema.bookFiles).where(eq(schema.bookFiles.bookId, audio.bookId)).orderBy(schema.bookFiles.relPath);
+      expect(files).toMatchObject([
+        { relPath: cuePath, role: 'supplement' },
+        { relPath: join('Dune', 'Dune.epub'), role: 'content' },
+        { id: audio.bookFileId, relPath: audioPath, role: 'content' },
+      ]);
+      const [savedProgress] = await ctx.db.select().from(schema.audiobookProgress).where(eq(schema.audiobookProgress.bookId, audio.bookId));
+      expect(savedProgress).toMatchObject(progress);
+      const [savedMetadata] = await ctx.db.select().from(schema.bookMetadata).where(eq(schema.bookMetadata.bookId, audio.bookId));
+      expect(savedMetadata).toMatchObject({ title: lockedTitle, lockedFields: ['title'] });
+    },
+    SCENARIO_TIMEOUT_MS,
+  );
+
+  it(
     'moves the files and every reader’s data onto the kept book, and leaves an alias',
     async () => {
       const { library, ids } = await libraryWithBooks([
@@ -164,6 +216,21 @@ describe('Book merge (e2e)', () => {
         .returning({ revision: schema.storyEdits.revision });
       const highestBefore = Math.max(...before.map((row) => row.revision));
 
+      // Story guide files waiting for a decision: one was sent to both books, the other to the source alone.
+      const guideFile = (bookId: number, name: string) => ({
+        userId: adminId,
+        fileName: `${name}.storyguide`,
+        fileSha256: createHash('sha256').update(name).digest('hex'),
+        size: 3,
+        file: Buffer.from('abc'),
+        bookId,
+        status: 'choose',
+      });
+      const [keptImport, , movedImport] = await ctx.db
+        .insert(schema.storyGuideImports)
+        .values([guideFile(keptId, 'both'), guideFile(sourceId, 'both'), guideFile(sourceId, 'source')])
+        .returning({ id: schema.storyGuideImports.id });
+
       const { preview: previewed, job } = await previewAndMerge(ctx.adminToken, { targetBookId: keptId, sourceBookIds: [sourceId] });
       expect(previewed.userData.own.map((count) => count.category)).toEqual(expect.arrayContaining(['readingHistory', 'annotations', 'collections']));
       expect(previewed.userData.otherReadersAffected).toBe(true);
@@ -207,12 +274,101 @@ describe('Book merge (e2e)', () => {
         [keptOnly]: { name: 'Stilgar' },
       });
       expect(corrections.every((row) => row.revision > highestBefore)).toBe(true);
+      const imports = await ctx.db.select().from(schema.storyGuideImports).where(eq(schema.storyGuideImports.userId, adminId));
+      expect(imports.map((row) => [row.id, row.bookId])).toEqual([
+        [keptImport.id, keptId],
+        [movedImport.id, keptId],
+      ]);
       const shelved = await ctx.db.select().from(schema.collectionBooks).where(eq(schema.collectionBooks.collectionId, shelf.id));
       expect(shelved.map((row) => row.bookId)).toEqual([keptId]);
 
       const merged = await ctx.app.inject({ method: 'GET', url: `/api/v1/books/${sourceId}`, headers: authHeader(ctx.adminToken) });
       expect(merged.statusCode).toBe(404);
       expect(merged.json()).toMatchObject({ errorCode: 'BOOK_MERGED', errorMeta: { targetBookId: keptId } });
+    },
+    SCENARIO_TIMEOUT_MS,
+  );
+
+  it(
+    'carries CAWPILE scores with the stars they belong to, and never drops scores that stars set by hand left alone',
+    async () => {
+      const { library, ids } = await libraryWithBooks([
+        { folder: 'Rebecca', file: 'Rebecca.epub', kind: 'epub', title: 'Rebecca' },
+        { folder: 'Rebecca Scan', file: 'Rebecca.pdf', kind: 'pdf', title: 'Rebecca (scan)' },
+      ]);
+      const [keptId, sourceId] = ids;
+      const eights = { c: 9, a: 8, w: 9, p: 7, i: 8, l: 8, e: 10 };
+      const fives = { c: 5, a: 5, w: 5, p: 5, i: 5, l: 5, e: 5 };
+      const tens = { c: 10, a: 10, w: 10, p: 10, i: 10, l: 10, e: 10 };
+      const readers: TestUserSession[] = [];
+      for (let index = 0; index < 3; index++) {
+        const user = await createUserAndLogin(ctx, { permissions: [] });
+        await grantLibraryAccess(ctx, user.userId, library.libraryId, 'viewer');
+        readers.push(user);
+      }
+      const [movedRow, handStars, readMerge] = readers;
+      const send = (user: TestUserSession, method: 'PUT' | 'PATCH' | 'GET', url: string, payload?: Record<string, unknown>) =>
+        ctx.app.inject({ method, url: `/api/v1${url}`, headers: authHeader(user.accessToken), payload });
+      const read = async (userId: number, bookId: number, startedOn: string, endedOn: string, rating: number | null = null) => {
+        const [row] = await ctx.db
+          .insert(schema.readingAttempts)
+          .values({ userId, bookId, startedOn, endedOn, outcome: 'completed', origin: 'manual', rating })
+          .returning({ id: schema.readingAttempts.id });
+        return row.id;
+      };
+
+      // Scored only on the merged-away book: the rating row moves whole.
+      await read(movedRow.userId, sourceId, '2024-01-01', '2024-02-01');
+      expect((await send(movedRow, 'PUT', `/books/${sourceId}/cawpile`, { variant: 'fiction', scores: eights })).statusCode).toBe(200);
+
+      // Scored before finishing, then stars set by hand; the merged-away book brings a later read rated by hand.
+      expect((await send(handStars, 'PUT', `/books/${keptId}/cawpile`, { variant: 'nonfiction', scores: fives })).statusCode).toBe(200);
+      await read(handStars.userId, keptId, '2024-03-01', '2024-03-10');
+      expect((await send(handStars, 'PATCH', `/books/${keptId}/personal-rating`, { rating: 5 })).statusCode).toBe(200);
+      await read(handStars.userId, sourceId, '2024-05-01', '2024-05-10', 2);
+
+      // The same read on both books: the kept copy has scores but its stars were cleared; the other was starred by hand.
+      await read(readMerge.userId, sourceId, '2024-06-01', '2024-06-20', 4);
+      const survivor = await read(readMerge.userId, keptId, '2024-06-05', '2024-06-20');
+      expect((await send(readMerge, 'PUT', `/reading-history/${survivor}/cawpile`, { variant: 'fiction', scores: tens })).statusCode).toBe(200);
+      expect((await send(readMerge, 'PATCH', `/reading-history/${survivor}/rating`, { rating: null })).statusCode).toBe(200);
+
+      const { job } = await previewAndMerge(ctx.adminToken, { targetBookId: keptId, sourceBookIds: [sourceId] });
+      expect(job.status).toBe('done');
+
+      const detail = async (user: TestUserSession) =>
+        (await send(user, 'GET', `/books/${keptId}`)).json() as { rating: number | null; cawpile: unknown };
+      expect(await detail(movedRow)).toMatchObject({ rating: 4, cawpile: { variant: 'fiction', scores: eights, score: 8.4 } });
+      expect(await detail(handStars)).toMatchObject({ rating: 2, cawpile: { variant: 'nonfiction', scores: fives, score: 5 } });
+      expect(await detail(readMerge)).toMatchObject({ rating: 4, cawpile: { variant: 'fiction', scores: tens, score: 10 } });
+
+      const history = (await send(readMerge, 'GET', `/reading-history?bookId=${keptId}`)).json() as {
+        items: Array<{ id: number; rating: number | null; cawpile: unknown; startedOn: string | null }>;
+      };
+      expect(history.items.map((item) => [item.id, item.startedOn, item.rating, item.cawpile])).toEqual([
+        [survivor, '2024-06-01', 4, { variant: 'fiction', scores: tens, score: 10 }],
+      ]);
+      const movedReads = (await send(movedRow, 'GET', `/books/${keptId}/reading-attempts`)).json() as {
+        items: Array<{ rating: number | null; cawpile: unknown }>;
+      };
+      expect(movedReads.items.map((item) => [item.rating, item.cawpile])).toEqual([[4, { variant: 'fiction', scores: eights, score: 8.4 }]]);
+
+      const rows = await ctx.db
+        .select({ userId: schema.userBookRatings.userId, bookId: schema.userBookRatings.bookId, tenths: schema.userBookRatings.cawpileScoreTenths })
+        .from(schema.userBookRatings)
+        .where(
+          inArray(
+            schema.userBookRatings.userId,
+            readers.map((user) => user.userId),
+          ),
+        );
+      expect(rows.map((row) => [row.userId, row.bookId, row.tenths]).sort()).toEqual(
+        [
+          [movedRow.userId, keptId, 84],
+          [handStars.userId, keptId, 50],
+          [readMerge.userId, keptId, 100],
+        ].sort(),
+      );
     },
     SCENARIO_TIMEOUT_MS,
   );
@@ -900,6 +1056,145 @@ describe('Book merge (e2e)', () => {
       const [kept] = await ctx.db.select().from(schema.readingProgress).where(eq(schema.readingProgress.bookFileId, epub.id));
       expect(kept.percentage).toBeCloseTo(0.9);
       expect(await ctx.db.select().from(schema.bookFiles).where(eq(schema.bookFiles.id, pdf.id))).toHaveLength(0);
+    },
+    SCENARIO_TIMEOUT_MS,
+  );
+
+  it(
+    'keeps one live PDF page bookmark per page when two books merge, the newer edit winning',
+    async () => {
+      const { ids } = await libraryWithBooks([
+        { folder: 'Emma', file: 'Emma.epub', kind: 'epub', title: 'Emma' },
+        { folder: 'Emma Scan', file: 'Emma.pdf', kind: 'pdf', title: 'Emma (scan)' },
+      ]);
+      const [keptId, sourceId] = ids;
+      const adminId = await adminUserId();
+      const [pdf] = await ctx.db.select().from(schema.bookFiles).where(eq(schema.bookFiles.bookId, sourceId));
+      const at = (iso: string) => new Date(iso);
+      const pageRow = (bookId: number, pageIndex: number, title: string, updatedAt: Date, deletedAt: Date | null = null) => ({
+        userId: adminId,
+        bookId,
+        bookFileId: pdf!.id,
+        pageIndex,
+        title,
+        createdAt: updatedAt,
+        updatedAt,
+        deletedAt,
+      });
+
+      // The index key is (user, book, file, page): both books hold a bookmark on the file that ends up in the kept book.
+      await ctx.db
+        .insert(schema.bookmarks)
+        .values([
+          pageRow(keptId, 3, 'Kept page 4', at('2026-01-01T00:00:00Z')),
+          pageRow(sourceId, 3, 'Source page 4', at('2026-02-01T00:00:00Z')),
+          pageRow(keptId, 5, 'Kept page 6', at('2026-03-01T00:00:00Z')),
+          pageRow(sourceId, 5, 'Source page 6', at('2026-01-15T00:00:00Z')),
+          pageRow(sourceId, 9, 'Source page 10', at('2026-02-01T00:00:00Z')),
+          pageRow(keptId, 11, 'Live twin', at('2026-01-01T00:00:00Z')),
+          pageRow(sourceId, 11, 'Deleted twin', at('2026-02-01T00:00:00Z'), at('2026-02-02T00:00:00Z')),
+        ]);
+
+      const consolidation = ctx.app.get(BookConsolidationService);
+      await ctx.db.transaction((tx) =>
+        consolidation.consolidate(tx, {
+          targetBookId: keptId,
+          sourceBookId: sourceId,
+          destination: null,
+          excludeGenreIds: [2147483000],
+          excludeTagIds: [2147483000],
+          hiddenRequestIds: [2147483000],
+          mergedByUserId: adminId,
+        }),
+      );
+
+      const rows = await ctx.db.select().from(schema.bookmarks).where(eq(schema.bookmarks.bookId, keptId));
+      const live = rows.filter((row) => row.deletedAt === null);
+      expect(Object.fromEntries(live.map((row) => [row.pageIndex, row.title]))).toEqual({
+        3: 'Source page 4',
+        5: 'Kept page 6',
+        9: 'Source page 10',
+        11: 'Live twin',
+      });
+      expect(live).toHaveLength(4);
+      expect(rows.filter((row) => row.deletedAt !== null).map((row) => [row.pageIndex, row.title])).toEqual([[11, 'Deleted twin']]);
+      expect(rows.every((row) => row.bookFileId === pdf!.id)).toBe(true);
+    },
+    SCENARIO_TIMEOUT_MS,
+  );
+
+  it(
+    'keeps one live PDF page bookmark per page when a duplicate file retires, the newer edit winning and the survivor keeping a tie',
+    async () => {
+      const { library, ids } = await libraryWithBooks([{ folder: 'Persuasion', file: 'Persuasion.epub', kind: 'epub', title: 'Persuasion' }]);
+      const [bookId] = ids;
+      const adminId = await adminUserId();
+      const other = await createUserAndLogin(ctx, { permissions: [] });
+      await grantLibraryAccess(ctx, other.userId, library.libraryId, 'viewer');
+      const [book] = await ctx.db.select().from(schema.books).where(eq(schema.books.id, bookId));
+      const addPdf = async (name: string) => {
+        const [file] = await ctx.db
+          .insert(schema.bookFiles)
+          .values({
+            bookId,
+            libraryFolderId: book!.libraryFolderId,
+            absolutePath: join(library.folderPath, 'Persuasion', name),
+            relPath: join('Persuasion', name),
+            ino: 0n,
+            format: 'pdf',
+            role: 'content',
+            sizeBytes: 10,
+          })
+          .returning();
+        return file!;
+      };
+      const loser = await addPdf('Copy A.pdf');
+      const survivor = await addPdf('Copy B.pdf');
+      const at = (iso: string) => new Date(iso);
+      const row = (userId: number, bookFileId: number, pageIndex: number, title: string, updatedAt: Date, deletedAt: Date | null = null) => ({
+        userId,
+        bookId,
+        bookFileId,
+        pageIndex,
+        title,
+        createdAt: updatedAt,
+        updatedAt,
+        deletedAt,
+      });
+      const tie = at('2026-02-01T00:00:00Z');
+
+      await ctx.db
+        .insert(schema.bookmarks)
+        .values([
+          row(adminId, loser.id, 1, 'Loser file, newer', at('2026-04-01T00:00:00Z')),
+          row(adminId, survivor.id, 1, 'Survivor file, older', at('2026-01-01T00:00:00Z')),
+          row(adminId, loser.id, 2, 'Loser file, older', at('2026-01-01T00:00:00Z')),
+          row(adminId, survivor.id, 2, 'Survivor file, newer', at('2026-04-01T00:00:00Z')),
+          row(adminId, loser.id, 3, 'Loser file, tie', tie),
+          row(adminId, survivor.id, 3, 'Survivor file, tie', tie),
+          row(adminId, loser.id, 4, 'Loser file, alone', at('2026-01-01T00:00:00Z')),
+          row(adminId, loser.id, 6, 'Loser file, live', at('2026-01-01T00:00:00Z')),
+          row(adminId, survivor.id, 6, 'Survivor file, deleted', at('2026-04-01T00:00:00Z'), at('2026-04-02T00:00:00Z')),
+          row(other.userId, survivor.id, 1, 'Another reader, same page', at('2026-01-01T00:00:00Z')),
+        ]);
+
+      const consolidation = ctx.app.get(BookConsolidationService);
+      await ctx.db.transaction((tx) => consolidation.retireFile(tx, { bookId, loserFileId: loser.id, survivorFileId: survivor.id }));
+
+      const rows = await ctx.db.select().from(schema.bookmarks).where(eq(schema.bookmarks.bookId, bookId));
+      const liveOf = (userId: number) =>
+        Object.fromEntries(rows.filter((item) => item.userId === userId && item.deletedAt === null).map((item) => [item.pageIndex, item.title]));
+      expect(liveOf(adminId)).toEqual({
+        1: 'Loser file, newer',
+        2: 'Survivor file, newer',
+        3: 'Survivor file, tie',
+        4: 'Loser file, alone',
+        6: 'Loser file, live',
+      });
+      expect(liveOf(other.userId)).toEqual({ 1: 'Another reader, same page' });
+      expect(rows.filter((item) => item.deletedAt !== null).map((item) => [item.pageIndex, item.title])).toEqual([[6, 'Survivor file, deleted']]);
+      expect(rows.every((item) => item.bookFileId === survivor.id)).toBe(true);
+      expect(await ctx.db.select().from(schema.bookFiles).where(eq(schema.bookFiles.id, loser.id))).toHaveLength(0);
     },
     SCENARIO_TIMEOUT_MS,
   );

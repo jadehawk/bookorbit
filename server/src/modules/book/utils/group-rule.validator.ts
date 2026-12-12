@@ -7,6 +7,10 @@ import {
   CUSTOM_FIELD_OPERATORS,
   FIELD_OPERATORS,
   RULE_OPERATORS,
+  isCawpileRuleField,
+  isCawpileScoreRuleValue,
+  isCawpileSlotRuleValue,
+  isCawpileVariant,
   isCustomRuleField,
   isRuleField,
   type CommunityRatingProvider,
@@ -19,6 +23,11 @@ import { isDateKey } from '../../../common/utils/timezone.utils';
 
 const DATE_VALUE_FIELDS = new Set<StaticRuleField>(['addedAt', 'startedAt', 'finishedAt', 'publishedDate']);
 const AUTHOR_GENDER_SET = new Set<string>(AUTHOR_GENDERS);
+const NAME_LIST_FIELD_MESSAGES = new Map<string, string>([
+  ['storyArc', 'Story arc rules require a list of names'],
+  ['narrator', 'Narrator rules require a list of names'],
+]);
+const NAME_LIST_OPERATORS = new Set<RuleOperator>(['includesAny', 'includesAll', 'excludesAll']);
 const DATE_VALUE_OPERATORS = new Set<RuleOperator>(['before', 'after', 'between']);
 const RELATIVE_DATE_OPERATORS = new Set<RuleOperator>(['moreThanAgo']);
 const CUSTOM_NUMERIC_OPERATORS = new Set<RuleOperator>(['gt', 'gte', 'lt', 'lte']);
@@ -86,6 +95,25 @@ function checkCustomFieldValue(rule: UnvalidatedRule, ctx: z.RefinementCtx): voi
   }
 }
 
+/** CAWPILE rules compare numbers or a kind only: the base schema's strings and lists never reach the query. */
+function checkCawpileValue(rule: UnvalidatedRule, ctx: z.RefinementCtx): void {
+  const { field, operator, value, valueTo } = rule;
+  if (operator === 'isEmpty' || operator === 'isNotEmpty') return;
+  if (field === 'cawpileKind') {
+    if (!isCawpileVariant(value)) {
+      ctx.addIssue({ code: 'custom', message: "CAWPILE kind rules require 'fiction' or 'nonfiction'", path: ['value'] });
+    }
+    return;
+  }
+  const score = field === 'cawpileScore';
+  const isValid = score ? isCawpileScoreRuleValue : isCawpileSlotRuleValue;
+  const message = score
+    ? 'CAWPILE score rules require a number from 1 to 10 with at most one decimal place'
+    : 'CAWPILE slot rules require a whole number from 1 to 10';
+  if (!isValid(value)) ctx.addIssue({ code: 'custom', message, path: ['value'] });
+  if (operator === 'between' && !isValid(valueTo)) ctx.addIssue({ code: 'custom', message, path: ['valueTo'] });
+}
+
 const ruleSchema: z.ZodType<Rule> = z
   .object({
     type: z.literal('rule'),
@@ -120,6 +148,16 @@ const ruleSchema: z.ZodType<Rule> = z
     if (custom) {
       checkCustomFieldValue(rule, ctx);
       return;
+    }
+    if (isCawpileRuleField(rule.field)) {
+      checkCawpileValue(rule, ctx);
+      return;
+    }
+    const nameListMessage = NAME_LIST_FIELD_MESSAGES.get(rule.field);
+    if (nameListMessage && NAME_LIST_OPERATORS.has(rule.operator as RuleOperator)) {
+      if (!Array.isArray(rule.value) || rule.value.some((value) => typeof value !== 'string' || !value.trim())) {
+        ctx.addIssue({ code: 'custom', message: nameListMessage, path: ['value'] });
+      }
     }
     if (rule.field === 'authorGender' && (rule.operator === 'includesAny' || rule.operator === 'excludesAll')) {
       if (!Array.isArray(rule.value) || rule.value.some((value) => typeof value !== 'string' || !AUTHOR_GENDER_SET.has(value))) {

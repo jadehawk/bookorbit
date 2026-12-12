@@ -20,7 +20,7 @@ Put it in `.env` beside the other secrets. With the Docker image you can instead
 
 ## Adding a connection
 
-**Add provider** offers presets for OpenAI, Anthropic, Google Gemini, OpenRouter, CLIProxyAPI, Ollama, LM Studio, vLLM and Azure OpenAI, and **Other** for any server that speaks the OpenAI API. Pasting a URL instead picks the preset and API type from the address. A preset only fills in the form; every field can still be changed.
+**Add provider** offers presets for OpenAI, Anthropic, Google Gemini, OpenRouter, OpenCode Zen, OpenCode Go, CLIProxyAPI, Ollama, LM Studio, vLLM and Azure OpenAI, and **Other** for any server that speaks the OpenAI API. Pasting a URL instead picks the preset and API type from the address. A preset only fills in the form; every field can still be changed. OpenCode Go needs a subscription and an API key. BookOrbit identifies itself and sends a stable `x-opencode-session` for each request and its retries. Zen's free chat models require OpenCode. BookOrbit skips them when picking a model for the connection test.
 
 - **Base URL**: pasted endpoints such as `.../v1/chat/completions` are trimmed to the base, and the form shows the exact URL requests will go to.
 - **API type**: OpenAI-compatible (Chat Completions), Anthropic Messages, or OpenAI Responses. Most providers and proxies speak OpenAI-compatible. Use Anthropic Messages for Anthropic itself, and for Claude behind a proxy that offers it, since that is where a JSON schema is enforced.
@@ -55,7 +55,7 @@ Turning a feature off stops new builds and pauses running ones. What it already 
 
 ### Reading help
 
-Reading help writes short answers for readers while they read: who or what a selected name is, a description for a Constellations entry, and Story Recap notes. The app sends `POST /api/v1/mobile/reading-help` with passages it took from before the reader's place, and the server streams the answer back as server-sent events. Only those passages and the words asked about go to the provider; the book's title, its author and the rest of its text do not.
+Reading help writes short answers for readers while they read: who or what a selected name is, a description for a Constellations entry, Story Recap notes, and answers to questions a reader types in Constellations. The app sends `POST /api/v1/mobile/reading-help` with passages it took from before the reader's place, and the server streams the answer back as server-sent events. Only those passages, the words or question asked about and, for a question, short notes on earlier pages go to the provider; the book's title, its author and the rest of its text do not.
 
 - **Models**: answers use the Fast slot. A reader can ask again more carefully, which uses the Careful slot when it has a model. `GET /api/v1/app-info` reports `readingHelp.enabled` and `readingHelp.careful`.
 - **Each reader's share**: besides the feature budget, each reader may spend $1 a month when the slot has prices, or make 300 requests a month when it does not. Both limits can be changed or cleared on the feature. A reader over their share gets `READING_HELP_READER_CAP` until the month turns.
@@ -67,6 +67,7 @@ Reading help writes short answers for readers while they read: who or what a sel
 - A monthly budget in dollars for the whole server, and optionally per feature. Months run in the server's time zone (`TZ`).
 - At 80% the page warns. At 100% new requests stop and builds pause until the budget is raised or the month turns.
 - A build reserves its estimate when it starts, so one that does not fit in what is left waits instead of stopping halfway. A build that has spent three times its estimate pauses until someone continues or cancels it.
+- **Build story guides** in the book selection menu prepares up to 50 selected books in the background. The confirmation shows known skips from cached book information and an estimated total for settings managers when text information and prices are already available. Each build still estimates and reserves its budget through the regular queue.
 - When a slot has no prices, dollars cannot be counted, so a builds-per-month limit applies instead.
 
 ## Usage

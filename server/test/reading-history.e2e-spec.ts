@@ -1,11 +1,24 @@
 import { randomUUID } from 'crypto';
 import { hash } from 'bcryptjs';
 import { and, eq } from 'drizzle-orm';
-import type { ReadingHistoryItem, ReadingHistoryMarks, ReadingHistoryPage, ReadingHistorySummary } from '@bookorbit/types';
+import type {
+  BookReadingSessionListResponse,
+  FinishedBooksResponse,
+  ReadingHistoryItem,
+  ReadingHistoryMarks,
+  ReadingHistoryPage,
+  ReadingHistoryRatingResponse,
+  ReadingHistorySummary,
+} from '@bookorbit/types';
 
+import { deleteBookFilesWithHashInvalidation } from '../src/db/book-file-hash-history';
 import * as schema from '../src/db/schema';
+import { AchievementRepository } from '../src/modules/achievement/achievement.repository';
 import { BookRepository } from '../src/modules/book/book.repository';
 import { DashboardWidgetRepository } from '../src/modules/dashboard/dashboard-widget.repository';
+import { ScannerRepository } from '../src/modules/scanner/scanner.repository';
+import { UserStatisticsRepository } from '../src/modules/user-statistics/user-statistics.repository';
+import { YearReviewRepository } from '../src/modules/year-review/year-review.repository';
 import { closeE2EContext, createE2EContext, seedLibrary, type E2EContext } from './e2e/app-harness';
 
 const TIMEOUT = 120_000;
@@ -86,6 +99,43 @@ describe('Reading history (docker e2e)', { timeout: TIMEOUT }, () => {
     });
   }
 
+  async function cawpile(token: string, method: 'PUT' | 'DELETE', url: string, payload?: Record<string, unknown>) {
+    const response = await ctx.app.inject({ method, url: `/api/v1${url}/cawpile`, headers: { authorization: `Bearer ${token}` }, payload });
+    return { status: response.statusCode, body: response.json() as ReadingHistoryRatingResponse };
+  }
+
+  async function storedRating(attemptId: number) {
+    const [row] = await ctx.db
+      .select({
+        rating: schema.readingAttempts.rating,
+        variant: schema.readingAttempts.cawpileVariant,
+        tenths: schema.readingAttempts.cawpileScoreTenths,
+      })
+      .from(schema.readingAttempts)
+      .where(eq(schema.readingAttempts.id, attemptId));
+    return row;
+  }
+
+  async function storedBookRating(userId: number, bookId: number) {
+    const [row] = await ctx.db
+      .select({
+        rating: schema.userBookRatings.rating,
+        variant: schema.userBookRatings.cawpileVariant,
+        tenths: schema.userBookRatings.cawpileScoreTenths,
+      })
+      .from(schema.userBookRatings)
+      .where(and(eq(schema.userBookRatings.userId, userId), eq(schema.userBookRatings.bookId, bookId)));
+    return row ?? null;
+  }
+
+  async function removeRead(attemptId: number, token?: string) {
+    return ctx.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/reading-history/${attemptId}`,
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+    });
+  }
+
   let comfort: number;
   let comfortReads: number[];
   let novel: number;
@@ -162,20 +212,23 @@ describe('Reading history (docker e2e)', { timeout: TIMEOUT }, () => {
   });
 
   it('rates a read, and the latest finish carries the book rating both ways', async () => {
-    expect((await rate(reader.token, comfortReads[1], 3)).json()).toEqual({ rating: 3, bookRatingChanged: false });
-    expect((await rate(reader.token, comfortReads[2], 5)).json()).toEqual({ rating: 5, bookRatingChanged: true });
+    expect((await rate(reader.token, comfortReads[1], 3)).json()).toEqual({ rating: 3, bookRatingChanged: false, cawpile: null });
+    expect((await rate(reader.token, comfortReads[2], 4.5)).json()).toEqual({ rating: 5, ratingExact: 4.5, bookRatingChanged: true, cawpile: null });
     const [bookRating] = await ctx.db
-      .select({ rating: schema.userBookRatings.rating })
+      .select({ rating: schema.userBookRatings.rating, ratingExact: schema.userBookRatings.ratingExact })
       .from(schema.userBookRatings)
       .where(and(eq(schema.userBookRatings.userId, reader.id), eq(schema.userBookRatings.bookId, comfort)));
-    expect(bookRating.rating).toBe(5);
+    expect(bookRating).toEqual({ rating: 5, ratingExact: 4.5 });
+    const page = (await get<ReadingHistoryPage>(reader.token, `/reading-history?bookId=${comfort}`)).body;
+    expect(page.items.find((item) => item.id === comfortReads[2])).toMatchObject({ rating: 5, ratingExact: 4.5 });
 
     await ctx.app.get(BookRepository).bulkSetRating([comfort], 4, reader.id);
     const ratings = await ctx.db
-      .select({ id: schema.readingAttempts.id, rating: schema.readingAttempts.rating })
+      .select({ id: schema.readingAttempts.id, rating: schema.readingAttempts.rating, ratingExact: schema.readingAttempts.ratingExact })
       .from(schema.readingAttempts)
       .where(eq(schema.readingAttempts.bookId, comfort));
     expect(Object.fromEntries(ratings.map((row) => [row.id, row.rating]))).toMatchObject({ [comfortReads[1]]: 3, [comfortReads[2]]: 4 });
+    expect(ratings.find((row) => row.id === comfortReads[2])?.ratingExact).toBeNull();
     expect((await rate(reader.token, comfortReads[1], 9)).statusCode).toBe(400);
   });
 
@@ -225,5 +278,284 @@ describe('Reading history (docker e2e)', { timeout: TIMEOUT }, () => {
     const strangerReads = await ctx.db.select().from(schema.readingAttempts).where(eq(schema.readingAttempts.userId, stranger.id));
     expect(strangerReads).toHaveLength(1);
     expect(strangerReads[0]).toMatchObject({ bookId: null, bookTitleSnapshot: 'A Novel, Unabridged' });
+  });
+
+  it('removes only the chosen retained read and refreshes cached completion totals', async () => {
+    const owner = await createUser(true);
+    const otherReader = await createUser(true);
+    const bookId = await createBook('A Read Entered by Mistake', [], 220);
+    const today = new Date().toISOString().slice(0, 10);
+    const year = today.slice(0, 4);
+    const month = Number(today.slice(5, 7));
+    const keptRead = await addRead(owner.id, bookId, today, today);
+    const removedRead = await addRead(owner.id, bookId, today, today);
+    const otherRead = await addRead(otherReader.id, bookId, today, today);
+
+    expect((await removeRead(removedRead, owner.token)).statusCode).toBe(404);
+    await ctx.app.get(BookRepository).deleteByIdsAndInvalidateScanState([bookId]);
+    expect((await removeRead(removedRead)).statusCode).toBe(401);
+    expect((await removeRead(removedRead, otherReader.token)).statusCode).toBe(404);
+
+    const summary = () => get<ReadingHistorySummary>(owner.token, `/reading-history/summary?year=${year}`);
+    const completions = async () => {
+      const { body, status } = await get<FinishedBooksResponse>(owner.token, '/user-statistics/finished-books');
+      expect(status).toBe(200);
+      return body.months.find((point) => point.year === Number(year) && point.month === month)?.count;
+    };
+    const goal = () =>
+      ctx.app.get(DashboardWidgetRepository).countCompletedBooks(owner.id, [libraryId], `${year}-01-01`, `${Number(year) + 1}-01-01`);
+
+    expect((await summary()).body).toMatchObject({ reads: 2, pages: 440 });
+    await expect(completions()).resolves.toBe(2);
+    await expect(goal()).resolves.toBe(2);
+
+    const response = await removeRead(removedRead, owner.token);
+    expect(response.statusCode).toBe(204);
+    expect(response.body).toBe('');
+    expect((await removeRead(removedRead, owner.token)).statusCode).toBe(404);
+    expect((await removeRead(2_147_483_648, owner.token)).statusCode).toBe(404);
+    expect((await get<ReadingHistoryPage>(owner.token, '/reading-history')).body.items.map((item) => item.id)).toEqual([keptRead]);
+    expect((await get<ReadingHistoryPage>(otherReader.token, '/reading-history')).body.items.map((item) => item.id)).toEqual([otherRead]);
+    expect((await summary()).body).toMatchObject({ reads: 1, pages: 220 });
+    await expect(completions()).resolves.toBe(1);
+    await expect(goal()).resolves.toBe(1);
+
+    await ctx.db
+      .delete(schema.userLibraryAccess)
+      .where(and(eq(schema.userLibraryAccess.userId, otherReader.id), eq(schema.userLibraryAccess.libraryId, libraryId)));
+    expect((await removeRead(otherRead, otherReader.token)).statusCode).toBe(404);
+  });
+
+  it('counts two linked editions as one work, the later finish a re-read, and splits them again on unlink', async () => {
+    const ebook = await createBook('Kindred', ['Octavia Example'], 300);
+    const audiobook = await createBook('Kindred (Unabridged)', ['Octavia Example'], 260);
+    const ebookRead = await addRead(reader.id, ebook, '2024-03-01', '2024-03-10');
+    const audiobookRead = await addRead(reader.id, audiobook, '2024-06-01', '2024-06-20');
+    const year = async () => ({
+      summary: (await get<ReadingHistorySummary>(reader.token, '/reading-history/summary?year=2024')).body,
+      list: (await get<ReadingHistoryPage>(reader.token, '/reading-history?year=2024')).body,
+    });
+    const finishedInYear = () =>
+      ctx.app
+        .get(YearReviewRepository)
+        .getFinishedBooks(
+          { userId: reader.id, libraryIds: null, contentFilters: undefined },
+          { start: new Date('2024-01-01T00:00:00Z'), end: new Date('2025-01-01T00:00:00Z'), from: '2024-01-01', until: '2025-01-01' },
+        );
+
+    const apart = await year();
+    expect(apart.summary).toMatchObject({ reads: 2, books: 2, rereads: 0, pages: 560 });
+
+    const linked = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/books/links',
+      headers: { authorization: `Bearer ${ctx.adminToken}` },
+      payload: { bookIds: [ebook, audiobook] },
+    });
+    expect(linked.statusCode).toBe(201);
+
+    // E10: past reads regroup at once, past the summary cache; time and pages still count every edition.
+    const together = await year();
+    expect(together.summary).toMatchObject({ reads: 2, books: 1, rereads: 1, pages: 560 });
+    expect(together.summary.months[5]).toMatchObject({ month: 6, reads: 1, rereads: 1 });
+    expect(together.list.items.map((item) => [item.id, item.readNumber, item.completedReads])).toEqual([
+      [audiobookRead, 2, 2],
+      [ebookRead, 1, 2],
+    ]);
+    expect(together.list.months?.map((month) => [month.month, month.rereads])).toEqual([
+      ['2024-06', 1],
+      ['2024-03', 0],
+    ]);
+    expect(together.summary.records.mostReread).toMatchObject({ item: { bookId: audiobook }, value: 2 });
+    // E12: the year review recomputes from live data, so the work is finished once, in March.
+    expect((await finishedInYear()).map((book) => [book.bookId, book.endedOn])).toEqual([[ebook, '2024-03-10']]);
+    // Each edition keeps its own rating: the e-book's only finish still carries the e-book's rating.
+    expect((await rate(reader.token, ebookRead, 4)).json()).toEqual({ rating: 4, bookRatingChanged: true, cawpile: null });
+
+    const unlinked = await ctx.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/books/${audiobook}/link`,
+      headers: { authorization: `Bearer ${ctx.adminToken}` },
+    });
+    expect(unlinked.statusCode).toBe(204);
+
+    // E11: unlinking splits the work back into two books, each read once.
+    const split = await year();
+    expect(split.summary).toMatchObject({ reads: 2, books: 2, rereads: 0, pages: 560 });
+    expect(split.list.items.map((item) => [item.id, item.readNumber, item.completedReads])).toEqual([
+      [audiobookRead, 1, 1],
+      [ebookRead, 1, 1],
+    ]);
+    expect(split.summary.records.mostReread).toBeNull();
+    expect((await finishedInYear()).map((book) => book.bookId)).toEqual([ebook, audiobook]);
+  });
+
+  it('keeps the sessions read on a deleted file, with its format, but lets KOReader and merge deletes take theirs', async () => {
+    const bookId = await createBook('Read-Aloud Edition', [], 320);
+    const addFile = async (name: string, format: string) => {
+      sequence++;
+      const [file] = await ctx.db
+        .insert(schema.bookFiles)
+        .values({
+          bookId,
+          libraryFolderId,
+          absolutePath: `${E2E_ROOT}/${name}`,
+          relPath: name,
+          ino: BigInt(300_000 + sequence),
+          sizeBytes: 2048,
+          format,
+          role: 'content',
+        })
+        .returning({ id: schema.bookFiles.id });
+      return file.id;
+    };
+    const readAloud = await addFile('read-aloud.epub', 'epub');
+    const goneFromDisk = await addFile('gone.pdf', 'pdf');
+    const mergedAway = await addFile('duplicate.mobi', 'mobi');
+    const session = (bookFileId: number, sessionId: string, source: 'web' | 'koreader', startedAt: string) => ({
+      userId: reader.id,
+      bookId,
+      bookFileId,
+      sessionId,
+      source,
+      startedAt: new Date(startedAt),
+      endedAt: new Date(Date.parse(startedAt) + 30 * 60_000),
+      durationSeconds: 1800,
+      progressDelta: 5,
+    });
+    await ctx.db
+      .insert(schema.readingSessions)
+      .values([
+        session(readAloud, randomUUID(), 'web', '2026-06-01T10:00:00Z'),
+        session(readAloud, `kor:device:${readAloud}:1780394400`, 'koreader', '2026-06-02T10:00:00Z'),
+        session(goneFromDisk, randomUUID(), 'web', '2026-06-03T10:00:00Z'),
+        session(mergedAway, randomUUID(), 'web', '2026-06-04T10:00:00Z'),
+      ]);
+    const pagesBefore = await ctx.app.get(AchievementRepository).getMaxSessionPages(reader.id);
+
+    await ctx.app.get(BookRepository).deleteBookFile(readAloud);
+    await ctx.app.get(ScannerRepository).deleteBookFile(goneFromDisk);
+    await deleteBookFilesWithHashInvalidation(ctx.db, eq(schema.bookFiles.id, mergedAway));
+
+    const kept = await ctx.db
+      .select({
+        source: schema.readingSessions.source,
+        bookFileId: schema.readingSessions.bookFileId,
+        fileFormatSnapshot: schema.readingSessions.fileFormatSnapshot,
+      })
+      .from(schema.readingSessions)
+      .where(eq(schema.readingSessions.bookId, bookId))
+      .orderBy(schema.readingSessions.startedAt);
+    expect(kept).toEqual([
+      { source: 'web', bookFileId: null, fileFormatSnapshot: 'epub' },
+      { source: 'web', bookFileId: null, fileFormatSnapshot: 'pdf' },
+    ]);
+
+    const { status, body } = await get<BookReadingSessionListResponse>(reader.token, `/books/${bookId}/sessions?format=EPUB`);
+    expect(status).toBe(200);
+    expect(body.items).toEqual([expect.objectContaining({ bookFileId: null, format: 'epub', source: 'web' })]);
+
+    const timeline = await ctx.app
+      .get(UserStatisticsRepository)
+      .getSessionTimelineItems(reader.id, null, undefined, new Date('2026-06-01T00:00:00Z'), new Date('2026-06-05T00:00:00Z'));
+    expect(timeline.filter((item) => item.bookId === bookId).map((item) => item.bookFormat)).toEqual(['epub', 'pdf']);
+
+    // 5% of 320 pages: the kept session still counts toward page achievements.
+    expect(pagesBefore).toBe(16);
+    await expect(ctx.app.get(AchievementRepository).getMaxSessionPages(reader.id)).resolves.toBe(16);
+  });
+
+  describe('CAWPILE ratings on reads', () => {
+    const FIVES = { c: 5, a: 5, w: 5, p: 5, i: 5, l: 5, e: 5 };
+    const TENS = { c: 10, a: 10, w: 10, p: 10, i: 10, l: 10, e: 10 };
+    const EIGHTS = { c: 9, a: 8, w: 9, p: 7, i: 8, l: 8, e: 10 };
+
+    it('keeps a save on an older read there, carries one on the latest finish to the book, and lists each read’s own', async () => {
+      const bookId = await createBook('Scored Twice', [], 250);
+      const older = await addRead(reader.id, bookId, '2025-01-01', '2025-01-20');
+      const latest = await addRead(reader.id, bookId, '2025-06-01', '2025-06-10');
+
+      const onOlder = await cawpile(reader.token, 'PUT', `/reading-history/${older}`, { variant: 'nonfiction', scores: FIVES });
+      expect(onOlder).toEqual({
+        status: 200,
+        body: { rating: 3, bookRatingChanged: false, cawpile: { variant: 'nonfiction', scores: FIVES, score: 5 } },
+      });
+      expect(await storedRating(older)).toEqual({ rating: 3, variant: 'nonfiction', tenths: 50 });
+      expect(await storedBookRating(reader.id, bookId)).toBeNull();
+
+      const onLatest = await cawpile(reader.token, 'PUT', `/reading-history/${latest}`, { variant: 'fiction', scores: TENS });
+      expect(onLatest).toEqual({
+        status: 200,
+        body: { rating: 5, bookRatingChanged: true, cawpile: { variant: 'fiction', scores: TENS, score: 10 } },
+      });
+      expect(await storedBookRating(reader.id, bookId)).toEqual({ rating: 5, variant: 'fiction', tenths: 100 });
+      expect(await storedRating(older)).toEqual({ rating: 3, variant: 'nonfiction', tenths: 50 });
+
+      const listed = (await get<ReadingHistoryPage>(reader.token, `/reading-history?bookId=${bookId}`)).body.items;
+      expect(listed.map((item) => [item.id, item.rating, item.cawpile])).toEqual([
+        [latest, 5, { variant: 'fiction', scores: TENS, score: 10 }],
+        [older, 3, { variant: 'nonfiction', scores: FIVES, score: 5 }],
+      ]);
+
+      // Stars set by hand on the read keep its scores, here and on the book.
+      expect((await rate(reader.token, latest, 4)).json()).toEqual({
+        rating: 4,
+        bookRatingChanged: true,
+        cawpile: { variant: 'fiction', scores: TENS, score: 10 },
+      });
+      expect(await storedRating(latest)).toEqual({ rating: 4, variant: 'fiction', tenths: 100 });
+      expect(await storedBookRating(reader.id, bookId)).toEqual({ rating: 4, variant: 'fiction', tenths: 100 });
+      expect((await rate(reader.token, latest, null)).json()).toEqual({
+        rating: null,
+        bookRatingChanged: true,
+        cawpile: { variant: 'fiction', scores: TENS, score: 10 },
+      });
+      expect(await storedBookRating(reader.id, bookId)).toEqual({ rating: null, variant: 'fiction', tenths: 100 });
+
+      expect(await cawpile(reader.token, 'DELETE', `/reading-history/${older}`)).toEqual({
+        status: 200,
+        body: { rating: 3, bookRatingChanged: false, cawpile: null },
+      });
+      expect(await storedBookRating(reader.id, bookId)).toEqual({ rating: null, variant: 'fiction', tenths: 100 });
+
+      await cawpile(reader.token, 'PUT', `/reading-history/${latest}`, { variant: 'fiction', scores: EIGHTS });
+      expect(await cawpile(reader.token, 'DELETE', `/reading-history/${latest}`)).toEqual({
+        status: 200,
+        body: { rating: 4, bookRatingChanged: true, cawpile: null },
+      });
+      expect(await storedRating(latest)).toEqual({ rating: 4, variant: null, tenths: null });
+      expect(await storedBookRating(reader.id, bookId)).toEqual({ rating: 4, variant: null, tenths: null });
+    });
+
+    it('shows the book’s scores on the latest finish that has no stars or scores of its own, and only there', async () => {
+      const bookId = await createBook('Scored Before Finishing', [], 180);
+      const saved = await ctx.app.inject({
+        method: 'PUT',
+        url: `/api/v1/books/${bookId}/cawpile`,
+        headers: { authorization: `Bearer ${reader.token}` },
+        payload: { variant: 'fiction', scores: EIGHTS },
+      });
+      expect(saved.statusCode).toBe(200);
+      const older = await addRead(reader.id, bookId, '2025-02-01', '2025-02-10');
+      const latest = await addRead(reader.id, bookId, '2025-08-01', '2025-08-10');
+
+      const listed = (await get<ReadingHistoryPage>(reader.token, `/reading-history?bookId=${bookId}`)).body.items;
+      expect(listed.map((item) => [item.id, item.rating, item.cawpile])).toEqual([
+        [latest, 4, { variant: 'fiction', scores: EIGHTS, score: 8.4 }],
+        [older, null, null],
+      ]);
+      const log = await get<{ items: Array<{ id: number; cawpile: unknown }> }>(reader.token, `/books/${bookId}/reading-attempts`);
+      expect(log.body.items.map((item) => [item.id, item.cawpile])).toEqual(
+        expect.arrayContaining([
+          [latest, null],
+          [older, null],
+        ]),
+      );
+
+      expect((await rate(reader.token, latest, 2)).json()).toEqual({ rating: 2, bookRatingChanged: true, cawpile: null });
+      const rated = (await get<ReadingHistoryPage>(reader.token, `/reading-history?bookId=${bookId}`)).body.items;
+      expect(rated.find((item) => item.id === latest)).toMatchObject({ rating: 2, cawpile: null });
+      expect(await storedBookRating(reader.id, bookId)).toEqual({ rating: 2, variant: 'fiction', tenths: 84 });
+    });
   });
 });

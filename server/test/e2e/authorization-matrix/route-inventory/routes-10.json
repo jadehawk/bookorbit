@@ -91,6 +91,58 @@
     "apiKey": "read"
   },
   {
+    "file": "server/src/modules/annotation/annotation-import.controller.ts",
+    "className": "AnnotationImportController",
+    "methodName": "read",
+    "httpMethod": "POST",
+    "path": "/annotations/import/read",
+    "permissions": [],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "write"
+  },
+  {
+    "file": "server/src/modules/annotation/annotation-import.controller.ts",
+    "className": "AnnotationImportController",
+    "methodName": "searchBooks",
+    "httpMethod": "GET",
+    "path": "/annotations/import/books",
+    "permissions": [],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "read"
+  },
+  {
+    "file": "server/src/modules/annotation/annotation-import.controller.ts",
+    "className": "AnnotationImportController",
+    "methodName": "check",
+    "httpMethod": "POST",
+    "path": "/annotations/import/check",
+    "permissions": [],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "write"
+  },
+  {
+    "file": "server/src/modules/annotation/annotation-import.controller.ts",
+    "className": "AnnotationImportController",
+    "methodName": "importBook",
+    "httpMethod": "POST",
+    "path": "/annotations/import",
+    "permissions": [],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "write"
+  },
+  {
     "file": "server/src/modules/authors/authors.controller.ts",
     "className": "AuthorsController",
     "methodName": "findJumpBuckets",
@@ -429,6 +481,45 @@
     "apiKey": "write"
   },
   {
+    "file": "server/src/modules/reading-history/reading-history.controller.ts",
+    "className": "ReadingHistoryController",
+    "methodName": "saveCawpile",
+    "httpMethod": "PUT",
+    "path": "/reading-history/:attemptId/cawpile",
+    "permissions": [],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "write"
+  },
+  {
+    "file": "server/src/modules/reading-history/reading-history.controller.ts",
+    "className": "ReadingHistoryController",
+    "methodName": "removeCawpile",
+    "httpMethod": "DELETE",
+    "path": "/reading-history/:attemptId/cawpile",
+    "permissions": [],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "write"
+  },
+  {
+    "file": "server/src/modules/reading-history/reading-history.controller.ts",
+    "className": "ReadingHistoryController",
+    "methodName": "remove",
+    "httpMethod": "DELETE",
+    "path": "/reading-history/:attemptId",
+    "permissions": [],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "write"
+  },
+  {
     "file": "server/src/modules/watch-download/watch-download.controller.ts",
     "className": "WatchDownloadController",
     "methodName": "downloadCover",
@@ -466,6 +557,19 @@
     "allowDefault": false,
     "useGuards": [],
     "apiKey": "public"
+  },
+  {
+    "file": "server/src/modules/book/book.controller.ts",
+    "className": "BookController",
+    "methodName": "getReadAloudSync",
+    "httpMethod": "GET",
+    "path": "/books/:id/read-aloud-sync",
+    "permissions": [],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "read"
   },
   {
     "file": "server/src/modules/book/book.controller.ts",
@@ -518,6 +622,19 @@
     "allowDefault": false,
     "useGuards": ["JwtAuthGuard"],
     "apiKey": "write"
+  },
+  {
+    "file": "server/src/modules/achievement/achievement.controller.ts",
+    "className": "AchievementController",
+    "methodName": "reset",
+    "httpMethod": "POST",
+    "path": "/achievements/reset",
+    "permissions": [],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": ["JwtAuthGuard"],
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/book-request/download-clients/download-client.controller.ts",
@@ -1401,7 +1518,7 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "read"
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/story-edits/story-edits.controller.ts",
@@ -1414,7 +1531,7 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "write"
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/story-guides/story-guides.controller.ts",
@@ -1427,7 +1544,7 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "read"
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/story-guides/story-guides.controller.ts",
@@ -1440,7 +1557,7 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "write"
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/story-guides/story-guides.controller.ts",
@@ -1453,7 +1570,7 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "write"
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/story-guides/story-guides.controller.ts",
@@ -1466,7 +1583,20 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "write"
+    "apiKey": "interactive"
+  },
+  {
+    "file": "server/src/modules/story-guides/story-guides.controller.ts",
+    "className": "StoryGuidesController",
+    "methodName": "match",
+    "httpMethod": "POST",
+    "path": "/books/:bookId/story-guide/match",
+    "permissions": ["Permission.LibraryGenerateStoryGuide"],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/story-guides/story-guides.controller.ts",
@@ -1479,7 +1609,7 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "write"
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/story-guides/story-guides-admin.controller.ts",
@@ -1570,7 +1700,7 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "read"
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/story-guides/fixes/story-guide-fixes.controller.ts",
@@ -1583,7 +1713,7 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "read"
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/story-guides/fixes/story-guide-fixes.controller.ts",
@@ -1596,7 +1726,7 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "write"
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/ai-jobs/ai-jobs.controller.ts",
@@ -1610,7 +1740,7 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "read"
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/ai-jobs/ai-jobs.controller.ts",
@@ -1624,7 +1754,7 @@
     "isPublic": false,
     "allowDefault": false,
     "useGuards": [],
-    "apiKey": "write"
+    "apiKey": "interactive"
   },
   {
     "file": "server/src/modules/jobs/jobs.controller.ts",
@@ -1700,5 +1830,148 @@
     "allowDefault": false,
     "useGuards": [],
     "apiKey": "interactive"
+  },
+  {
+    "file": "server/src/modules/setup-overview/setup-overview.controller.ts",
+    "className": "SetupOverviewController",
+    "methodName": "get",
+    "httpMethod": "GET",
+    "path": "/setup-overview",
+    "permissions": ["Permission.ManageAppSettings"],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "read"
+  },
+  {
+    "file": "server/src/modules/koreader/koreader-catalog.controller.ts",
+    "className": "KoreaderCatalogController",
+    "methodName": "booksQuery",
+    "httpMethod": "POST",
+    "path": "/koreader/plugin/catalog/books/query",
+    "permissions": [],
+    "libraryAccess": [],
+    "isPublic": true,
+    "allowDefault": false,
+    "useGuards": ["KoreaderAuthGuard"],
+    "apiKey": "public"
+  },
+  {
+    "file": "server/src/modules/app-settings/app-settings.controller.ts",
+    "className": "AppSettingsController",
+    "methodName": "getStartingPermissions",
+    "httpMethod": "GET",
+    "path": "/app-settings/starting-permissions",
+    "permissions": ["Permission.ManageUsers"],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "read"
+  },
+  {
+    "file": "server/src/modules/app-settings/app-settings.controller.ts",
+    "className": "AppSettingsController",
+    "methodName": "setStartingPermissions",
+    "httpMethod": "PUT",
+    "path": "/app-settings/starting-permissions",
+    "permissions": ["Permission.ManageUsers"],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "interactive"
+  },
+  {
+    "file": "server/src/modules/app-settings/app-settings.controller.ts",
+    "className": "AppSettingsController",
+    "methodName": "getInvitationLifetime",
+    "httpMethod": "GET",
+    "path": "/app-settings/invitation-lifetime",
+    "permissions": ["Permission.ManageUsers"],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "read"
+  },
+  {
+    "file": "server/src/modules/app-settings/app-settings.controller.ts",
+    "className": "AppSettingsController",
+    "methodName": "setInvitationLifetime",
+    "httpMethod": "PUT",
+    "path": "/app-settings/invitation-lifetime",
+    "permissions": ["Permission.ManageUsers"],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "interactive"
+  },
+  {
+    "file": "server/src/modules/user/user.controller.ts",
+    "className": "UserController",
+    "methodName": "recentKindleRecipients",
+    "httpMethod": "GET",
+    "path": "/users/:id/kindle-recipients",
+    "permissions": ["Permission.ManageUsers"],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "read"
+  },
+  {
+    "file": "server/src/modules/book-generation/book-generation.controller.ts",
+    "className": "BookGenerationController",
+    "methodName": "queueReadAlouds",
+    "httpMethod": "POST",
+    "path": "/books/generation/read-aloud",
+    "permissions": ["Permission.LibraryGenerateReadAloud", "Permission.DemoRestricted"],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "write"
+  },
+  {
+    "file": "server/src/modules/book-generation/book-generation.controller.ts",
+    "className": "BookGenerationController",
+    "methodName": "previewStoryGuides",
+    "httpMethod": "POST",
+    "path": "/books/generation/story-guides/preview",
+    "permissions": ["Permission.LibraryGenerateStoryGuide", "Permission.DemoRestricted"],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "interactive"
+  },
+  {
+    "file": "server/src/modules/book-generation/book-generation.controller.ts",
+    "className": "BookGenerationController",
+    "methodName": "queueStoryGuides",
+    "httpMethod": "POST",
+    "path": "/books/generation/story-guides",
+    "permissions": ["Permission.LibraryGenerateStoryGuide", "Permission.DemoRestricted"],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "interactive"
+  },
+  {
+    "file": "server/src/modules/book-generation/book-generation.controller.ts",
+    "className": "BookGenerationController",
+    "methodName": "result",
+    "httpMethod": "GET",
+    "path": "/books/generation/:runId",
+    "permissions": [],
+    "libraryAccess": [],
+    "isPublic": false,
+    "allowDefault": false,
+    "useGuards": [],
+    "apiKey": "read"
   }
 ]
