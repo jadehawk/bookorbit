@@ -4595,6 +4595,51 @@ describe('bootstrap, wrappers, and cover refresh', () => {
     expect(repair).toHaveBeenCalledTimes(2);
   });
 
+  it('serializes overlapping directory and file scans while allowing unrelated scans', async () => {
+    const { service } = makeService(makeRepo());
+    const author = '/library/Author';
+    const series = author + '/Series';
+    const file = series + '/Book/book.epub';
+    const other = '/library/Other/book.epub';
+    let finishAuthor!: () => void;
+    let finishSeries!: () => void;
+    const directory = vi
+      .spyOn(service as unknown as { scanBookDirectory: (path: string, libraryId: number) => Promise<void> }, 'scanBookDirectory')
+      .mockImplementation(
+        (path: string) =>
+          new Promise<void>((resolve) => {
+            if (path === author) finishAuthor = resolve;
+            else finishSeries = resolve;
+          }),
+      );
+    const book = vi.spyOn(service as any, 'scanBookFolder').mockResolvedValue(undefined);
+
+    service.scanBookDirectoryAsync(author, 1);
+    service.scanBookDirectoryAsync(series, 1);
+    service.scanBookDirectoryAsync(series, 1);
+    service.scanBookFolderAsync(file, 1);
+    service.scanBookFolderAsync(other, 1);
+    expect(directory.mock.calls).toEqual([[author, 1]]);
+    expect(book.mock.calls).toEqual([[other, 1]]);
+
+    finishAuthor();
+    await vi.waitFor(() =>
+      expect(directory.mock.calls).toEqual([
+        [author, 1],
+        [series, 1],
+      ]),
+    );
+    expect(book.mock.calls).toEqual([[other, 1]]);
+    finishSeries();
+    await vi.waitFor(() =>
+      expect(book.mock.calls).toEqual([
+        [other, 1],
+        [file, 1],
+      ]),
+    );
+    expect(directory).toHaveBeenCalledTimes(2);
+  });
+
   it('limits concurrent targeted scans from watcher bursts', async () => {
     const repo = makeRepo();
     const { service } = makeService(repo);

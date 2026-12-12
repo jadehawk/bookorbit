@@ -82,6 +82,44 @@ describe('resolveExistingPathSpelling', () => {
     await expect(resolveExistingPathSpelling('/library/Bell Hooks/Dune.epub', '/library')).resolves.toBeNull();
   });
 
+  it('shares an in-flight large root listing and reuses it while the directory version is unchanged', async () => {
+    const root = '/cache-root';
+    const version = { dev: 1, ino: 72, mtimeMs: 1, ctimeMs: 1, isDirectory: () => true };
+    mockLstat.mockResolvedValue(version as never);
+    let release!: (entries: string[]) => void;
+    const rootRead = new Promise<string[]>((resolve) => (release = resolve));
+    mockReaddir.mockImplementation((path) => (String(path) === root ? (rootRead as never) : (Promise.resolve(['Book.epub']) as never)));
+    const first = resolveExistingPathSpelling(`${root}/Author A/Book.epub`, root);
+    const second = resolveExistingPathSpelling(`${root}/Author B/Book.epub`, root);
+    await vi.waitFor(() => expect(mockReaddir).toHaveBeenCalledWith(root));
+    release(['Author A', 'Author B']);
+    await expect(Promise.all([first, second])).resolves.toEqual([`${root}/Author A/Book.epub`, `${root}/Author B/Book.epub`]);
+    await expect(resolveExistingPathSpelling(`${root}/Author B/Book.epub`, root)).resolves.toBe(`${root}/Author B/Book.epub`);
+    expect(mockReaddir.mock.calls.filter(([path]) => path === root)).toHaveLength(1);
+  });
+
+  it('refreshes a cached root after its directory identity or timestamps change', async () => {
+    const root = '/changed-root';
+    let version = { dev: 1, ino: 80, mtimeMs: 1, ctimeMs: 1, isDirectory: () => true };
+    mockLstat.mockImplementation(() => Promise.resolve(version as never));
+    seedDirectories({ [root]: ['Author'], [`${root}/Author`]: ['Book.epub'] });
+    await expect(resolveExistingPathSpelling(`${root}/Author/Book.epub`, root)).resolves.toBe(`${root}/Author/Book.epub`);
+    version = { ...version, mtimeMs: 2, ctimeMs: 2 };
+    seedDirectories({ [root]: ['author'], [`${root}/author`]: ['Book.epub'] });
+    await expect(resolveExistingPathSpelling(`${root}/Author/Book.epub`, root)).resolves.toBe(`${root}/author/Book.epub`);
+    expect(mockReaddir.mock.calls.filter(([path]) => path === root)).toHaveLength(2);
+  });
+
+  it('refreshes a cached miss even when network filesystem timestamps have not changed', async () => {
+    const root = '/miss-root';
+    mockLstat.mockResolvedValue({ dev: 1, ino: 81, mtimeMs: 1, ctimeMs: 1, isDirectory: () => true } as never);
+    seedDirectories({ [root]: ['Existing'], [`${root}/Existing`]: ['Book.epub'] });
+    await expect(resolveExistingPathSpelling(`${root}/Existing/Book.epub`, root)).resolves.toBe(`${root}/Existing/Book.epub`);
+    seedDirectories({ [root]: ['Existing', 'new author'], [`${root}/new author`]: ['Book.epub'] });
+    await expect(resolveExistingPathSpelling(`${root}/New Author/Book.epub`, root)).resolves.toBe(`${root}/new author/Book.epub`);
+    expect(mockReaddir.mock.calls.filter(([path]) => path === root)).toHaveLength(2);
+  });
+
   it('returns null for a path outside the base path', async () => {
     seedDirectories({ '/library': ['bell hooks'] });
 

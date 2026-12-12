@@ -1,6 +1,8 @@
 import { PathService } from '../path/path.service';
 import { BookChangesService } from '../../common/book-changes/book-changes.service';
 import { libraryFilePolicy } from '../../common/services/library-file-policy';
+import { SelfWriteRegistry } from '../../common/services/self-write-registry.service';
+import { buildSuppressionPaths } from '../../common/utils/file-move.utils';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { access as fsAccess, stat } from 'fs/promises';
@@ -67,6 +69,7 @@ export class UploadService {
     private readonly fileLocks: FileLockService,
     private readonly regexMetadata: RegexMetadataService,
     private readonly bookChanges: BookChangesService,
+    private readonly selfWriteRegistry: SelfWriteRegistry,
   ) {}
 
   private resolveFileRenameService(): FileRenameService | null {
@@ -139,6 +142,7 @@ export class UploadService {
     const format = this.validator.validateFormat(filename, library.allowedFormats);
 
     const { tempPath, sizeBytes } = await this.storage.streamToTemp(fileStream);
+    const receivedAt = Date.now();
     if (sizeBytes === 0) {
       await this.storage.cleanup(tempPath);
       throw uploadError.empty();
@@ -156,24 +160,53 @@ export class UploadService {
 
       // The file may land in a book that is already there, so it lands under that book's lock, the
       // one write-back, rename and merge take. Spelled as on disk, which is how the book row has it.
-      const lockFolder = (await resolveExistingPathSpelling(bookFolderPath, folder.path)) ?? bookFolderPath;
+      const folderLookupStartedAt = Date.now();
+      const existingFolder = await resolveExistingPathSpelling(bookFolderPath, folder.path);
+      const folderLookupMs = Date.now() - folderLookupStartedAt;
+      const lockFolder = existingFolder ?? bookFolderPath;
+      const knownDestination = existingFolder && bookFolderPath !== absolutePath ? join(existingFolder, basename(absolutePath)) : absolutePath;
+      // Directory creation generates watcher events too. Keep the requested and known
+      // on-disk spellings deferred until placement and the database record are settled.
+      const suppressedPaths = buildSuppressionPaths({
+        sourcePaths: [],
+        targetPaths: [absolutePath, knownDestination],
+        sourceFolderPath: bookFolderPath,
+        targetFolderPath: lockFolder,
+        roots: [folder.path],
+      });
+      this.selfWriteRegistry.begin(suppressedPaths);
+      activePaths.defer(() => this.selfWriteRegistry.end(suppressedPaths));
       const { bookId, created, persistedAbsolutePath } = await this.processor.withFolderBookLock(libraryId, lockFolder, async () => {
         if (await this.destinationExists(absolutePath)) {
           throw uploadError.destinationConflict(`A file named "${basename(absolutePath)}" already exists at the target location`);
         }
 
         shouldCleanupDestination = true;
+        const moveStartedAt = Date.now();
         await this.storage.moveToPath(tempPath, absolutePath);
+        const moveMs = Date.now() - moveStartedAt;
+        const spellingStartedAt = Date.now();
 
-        const persistedPath = (await resolveExistingPathSpelling(absolutePath, folder.path)) ?? absolutePath;
+        // The existing parent has already been resolved. Do not enumerate the
+        // library root again just to find the new file in that same folder.
+        const persistedPath =
+          (await resolveExistingPathSpelling(knownDestination, existingFolder && bookFolderPath !== absolutePath ? existingFolder : folder.path)) ??
+          absolutePath;
         const persistedBookFolderPath = bookFolderPath === absolutePath ? persistedPath : dirname(persistedPath);
         const persistedRelPath = relative(folder.path, persistedPath);
         destinationPath = persistedPath;
 
+        const spellingMs = Date.now() - spellingStartedAt;
+        const recordStartedAt = Date.now();
         const createArgs = [libraryId, folder.id, persistedBookFolderPath, persistedPath, persistedRelPath, format, sizeBytes] as const;
         const record = uploadSessionId
           ? await this.processor.createBookRecord(...createArgs, { uploadSessionId })
           : await this.processor.createBookRecord(...createArgs);
+        if (Date.now() - startedAt >= 5_000) {
+          this.logger.log(
+            `[upload.book_timing] [end] libraryId=${libraryId} bookId=${record.bookId} durationMs=${Date.now() - startedAt} receiveMs=${receivedAt - startedAt} folderLookupMs=${folderLookupMs} moveMs=${moveMs} spellingMs=${spellingMs} recordMs=${Date.now() - recordStartedAt} - slow upload stage timings`,
+          );
+        }
         return { ...record, persistedAbsolutePath: persistedPath };
       });
 

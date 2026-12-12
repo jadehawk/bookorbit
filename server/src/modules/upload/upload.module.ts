@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { SelfWriteRegistryModule } from '../../common/self-write-registry.module';
 
 import { AppSettingsModule } from '../app-settings/app-settings.module';
 import { BookCoverStoreModule } from '../book-cover-store/book-cover-store.module';
@@ -30,6 +31,7 @@ import { UploadSessionService } from './upload-session.service';
     FileWriteModule,
     PathModule,
     ScannerModule,
+    SelfWriteRegistryModule,
   ],
   controllers: [UploadController, BookFileUploadController, UploadSessionController],
   providers: [

@@ -1,6 +1,52 @@
 import { lstat, readdir } from 'fs/promises';
 import { isAbsolute, join, normalize, parse, relative, sep } from 'path';
 
+// Concurrent imports often walk the same large library root. Reuse a completed
+// listing only while the directory identity and modification times still match.
+// Bound the cache to library roots, not every author/series/book directory.
+const ROOT_CACHE_LIMIT = 8;
+const ROOT_ENTRY_LIMIT = 50_000;
+const ROOT_CACHE_TTL_MS = 30_000;
+type RootListing = { version: string; expiresAt: number; entries: string[] };
+const rootListings = new Map<string, RootListing>();
+const pendingRootListings = new Map<string, Promise<string[]>>();
+
+async function directoryVersion(path: string): Promise<string | null> {
+  const info = await lstat(path);
+  if (!info.isDirectory?.() || !Number.isFinite(info.mtimeMs) || !Number.isFinite(info.ctimeMs)) return null;
+  return `${info.dev}:${info.ino}:${info.mtimeMs}:${info.ctimeMs}`;
+}
+
+async function readLibraryRoot(path: string, segment: string): Promise<string[]> {
+  const version = await directoryVersion(path).catch(() => null);
+  if (version === null) return readdir(path);
+  const cached = rootListings.get(path);
+  // A newly created name may not be in a cached listing yet (especially on a
+  // network filesystem with attribute caching). Never use a cached miss, or
+  // an alias whose uniqueness/spelling might have changed.
+  if (cached?.version === version && cached.expiresAt > Date.now() && cached.entries.includes(segment)) return cached.entries;
+  rootListings.delete(path);
+
+  // Share only reads of the same directory version. A failed listing is never cached.
+  const key = JSON.stringify([path, version]);
+  const pending = pendingRootListings.get(key);
+  if (pending) return pending;
+  const read = (async () => {
+    const entries = await readdir(path);
+    if (entries.length <= ROOT_ENTRY_LIMIT && (await directoryVersion(path).catch(() => null)) === version) {
+      if (rootListings.size >= ROOT_CACHE_LIMIT) rootListings.delete(rootListings.keys().next().value!);
+      rootListings.set(path, { version, expiresAt: Date.now() + ROOT_CACHE_TTL_MS, entries });
+    }
+    return entries;
+  })();
+  pendingRootListings.set(key, read);
+  try {
+    return await read;
+  } finally {
+    pendingRootListings.delete(key);
+  }
+}
+
 function foldPathValue(value: string): string {
   return value.normalize('NFC').toLowerCase();
 }
@@ -44,7 +90,7 @@ export async function resolveExistingPathSpelling(inputPath: string, basePath?: 
   for (const segment of walk.segments) {
     let entries: string[];
     try {
-      entries = await readdir(currentPath);
+      entries = basePath !== undefined && currentPath === walk.start ? await readLibraryRoot(currentPath, segment) : await readdir(currentPath);
     } catch {
       return null;
     }

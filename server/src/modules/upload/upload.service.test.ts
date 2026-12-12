@@ -24,6 +24,7 @@ import { realignAudioTrackOrder } from '../../db/audio-track-order';
 import { books } from '../../db/schema';
 
 import { UploadService } from './upload.service';
+import { SelfWriteRegistry } from '../../common/services/self-write-registry.service';
 
 const mockFsAccess = fsAccess as MockedFunction<typeof fsAccess>;
 const mockRealignAudioTrackOrder = realignAudioTrackOrder as MockedFunction<typeof realignAudioTrackOrder>;
@@ -119,6 +120,7 @@ describe('UploadService', () => {
   const bookChanges = { notify: vi.fn() };
 
   let service: UploadService;
+  let selfWriteRegistry: SelfWriteRegistry;
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -126,6 +128,7 @@ describe('UploadService', () => {
     vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     vi.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    selfWriteRegistry = new SelfWriteRegistry();
     service = new UploadService(
       { beginFileWrites: vi.fn().mockResolvedValue(null) } as never,
       db as any,
@@ -139,6 +142,7 @@ describe('UploadService', () => {
       new FileLockService(),
       regexMetadata as any,
       bookChanges as any,
+      selfWriteRegistry,
     );
 
     validator.sanitizeFilename.mockReturnValue('book.epub');
@@ -312,8 +316,8 @@ describe('UploadService', () => {
 
     await service.upload(1, 2, 'raw.epub', {} as any, user);
 
-    // The book folder is spelled once to find the book that owns it, and the file once it has landed.
-    expect(mockReaddir.mock.calls.map((call) => call[0])).toEqual(['/library', '/library', '/library/bell hooks']);
+    // The already resolved book folder is reused when the file lands.
+    expect(mockReaddir.mock.calls.map((call) => call[0])).toEqual(['/library', '/library/bell hooks']);
     expect(processor.withFolderBookLock).toHaveBeenCalledWith(1, '/library/bell hooks', expect.any(Function));
     expect(storage.moveToPath).toHaveBeenCalledWith('/tmp/upload.bin', '/library/Bell Hooks/Dune.epub');
     expect(processor.createBookRecord).toHaveBeenCalledWith(
@@ -326,6 +330,35 @@ describe('UploadService', () => {
       456,
     );
     expect(processor.processNewBookImportAsync).toHaveBeenCalledWith(99, 1, '/library/bell hooks/Dune.epub', 'epub', undefined);
+  });
+
+  it('defers watcher events for the file and its ancestor directories until the upload record is committed', async () => {
+    db.select
+      .mockReturnValueOnce(selectChain([{ id: 1, allowedFormats: ['epub'], fileNamingPattern: null }]))
+      .mockReturnValueOnce(selectChain([{ id: 2, libraryId: 1, path: '/library' }]));
+    const paths = ['/library/book', '/library/book/book.epub'];
+    storage.moveToPath.mockImplementation(() => {
+      expect(paths.every((path) => selfWriteRegistry.isSuppressed(path))).toBe(true);
+      return Promise.resolve();
+    });
+    processor.createBookRecord.mockImplementation(() => {
+      expect(paths.every((path) => selfWriteRegistry.isSuppressed(path))).toBe(true);
+      return Promise.resolve({ bookId: 99, created: true });
+    });
+
+    await service.upload(1, 2, 'raw.epub', {} as any, user);
+
+    expect(paths.some((path) => selfWriteRegistry.isSuppressed(path))).toBe(false);
+  });
+
+  it('releases watcher suppression when record creation fails', async () => {
+    db.select
+      .mockReturnValueOnce(selectChain([{ id: 1, allowedFormats: ['epub'], fileNamingPattern: null }]))
+      .mockReturnValueOnce(selectChain([{ id: 2, libraryId: 1, path: '/library' }]));
+    processor.createBookRecord.mockRejectedValue(new Error('record failed'));
+    await expect(service.upload(1, 2, 'raw.epub', {} as any, user)).rejects.toThrow('record failed');
+    expect(selfWriteRegistry.isSuppressed('/library/book/book.epub')).toBe(false);
+    expect(selfWriteRegistry.isSuppressed('/library/book')).toBe(false);
   });
 
   it('only extracts metadata when an upload adds a file to an existing book', async () => {
@@ -1126,6 +1159,7 @@ describe('UploadService', () => {
         locks,
         regexMetadata as any,
         bookChanges as any,
+        selfWriteRegistry,
       );
       db.select
         .mockReturnValueOnce(selectJoinChain([makeBookRow()]))
